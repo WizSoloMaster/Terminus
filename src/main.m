@@ -1,5 +1,6 @@
 #import "krw.h"
 #import "kaslr_slide.h"
+#import "preflight.h"
 
 #import <UIKit/UIKit.h>
 #import <sys/sysctl.h>
@@ -257,6 +258,7 @@ static NSString *SystemValue(const char *name)
 @property(nonatomic) UITextField *peekField;
 @property(nonatomic) UIButton *peekButton;
 @property(nonatomic) UIButton *pocButton;
+@property(nonatomic) UIButton *preflightButton;
 @property(nonatomic) UIButton *runButton;
 @property(nonatomic) NSMutableArray<NSString *> *pendingLogs;
 @property(nonatomic) BOOL logFlushPending;
@@ -342,6 +344,16 @@ static NSString *SystemValue(const char *name)
     [self.pocButton addTarget:self action:@selector(runPoc)
              forControlEvents:UIControlEventTouchUpInside];
 
+    self.preflightButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.preflightButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.preflightButton.backgroundColor = [UIColor colorWithRed:0.16 green:0.42 blue:0.30 alpha:1.0];
+    self.preflightButton.tintColor = UIColor.whiteColor;
+    self.preflightButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
+                                                                    weight:UIFontWeightSemibold];
+    [self.preflightButton setTitle:@"REMOTE CALL PREFLIGHT (READ-ONLY)" forState:UIControlStateNormal];
+    [self.preflightButton addTarget:self action:@selector(runRemoteCallPreflight)
+                   forControlEvents:UIControlEventTouchUpInside];
+
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.runButton.backgroundColor = UIColor.whiteColor;
@@ -356,6 +368,7 @@ static NSString *SystemValue(const char *name)
     [self.view addSubview:self.peekField];
     [self.view addSubview:self.peekButton];
     [self.view addSubview:self.pocButton];
+    [self.view addSubview:self.preflightButton];
     [self.view addSubview:self.runButton];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -379,8 +392,13 @@ static NSString *SystemValue(const char *name)
         [self.pocButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.pocButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.pocButton.heightAnchor constraintEqualToConstant:44],
-        [self.pocButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+        [self.pocButton.bottomAnchor constraintEqualToAnchor:self.preflightButton.topAnchor
                                                    constant:-8],
+        [self.preflightButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.preflightButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.preflightButton.heightAnchor constraintEqualToConstant:44],
+        [self.preflightButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+                                                          constant:-8],
         [self.runButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.runButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.runButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
@@ -515,6 +533,7 @@ static NSString *SystemValue(const char *name)
         self.runButton.enabled = status != KRWStatusOK;
         self.peekButton.enabled = YES;
         self.pocButton.enabled = YES;
+        self.preflightButton.enabled = YES;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
                          forState:UIControlStateNormal];
     });
@@ -526,6 +545,7 @@ static NSString *SystemValue(const char *name)
         self.runButton.enabled = enabled;
         self.peekButton.enabled = enabled;
         self.pocButton.enabled = enabled;
+        self.preflightButton.enabled = enabled;
     });
 }
 
@@ -559,6 +579,7 @@ static NSString *SystemValue(const char *name)
         self.runButton.enabled = YES;
         self.peekButton.enabled = YES;
         self.pocButton.enabled = YES;
+        self.preflightButton.enabled = YES;
         [self.runButton setTitle:@"RUN TESTS" forState:UIControlStateNormal];
     });
 }
@@ -923,6 +944,76 @@ static NSString *SystemValue(const char *name)
         }
         [self writeReportFile:report name:@"kernel-peek.txt"];
         [self finishExternal:@"KERNEL PEEK" status:KRWStatusOK];
+    });
+}
+
+- (void)runRemoteCallPreflight
+{
+    if (self.running) return;
+    self.running = YES;
+    [self setAllButtonsEnabled:NO];
+    self.output.text = self.headerText;
+    [self resetLogFile];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *report = [NSMutableArray array];
+        void (^emit)(NSString *) = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        void (^done)(int) = ^(int status) {
+            [self writeReportFile:report name:@"remote-call-preflight.txt"];
+            [self finishExternal:@"REMOTE CALL PREFLIGHT" status:status];
+        };
+        krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
+        emit(@"== REMOTE CALL PREFLIGHT (READ-ONLY) ==");
+        int status = [self ensureReadyWithLogger:logger];
+        if (status != KRWStatusOK) {
+            emit([NSString stringWithFormat:@"init failed: %@",
+                  krw_last_error() ?: @"unknown"]);
+            done(status);
+            return;
+        }
+        if (!krw_remotecall_preflight_is_supported()) {
+            emit([NSString stringWithFormat:
+                @"no RemoteCall offsets for %@ / %@",
+                SystemValue("hw.machine"), SystemValue("kern.osversion")]);
+            done(KRWStatusOutOfRange);
+            return;
+        }
+
+        BOOL bulk = (krw_kread_bulk_session_begin() == KRWStatusOK);
+        emit(bulk ? @"read mode: acknowledged bulk cache"
+                  : @"read mode: sealed single reads (slow)");
+
+        krw_log_block_t plog = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        KRWRemoteCallObjects objects = {0};
+        NSError *error = nil;
+        BOOL ok = krw_remotecall_preflight(&objects, plog, &error);
+        emit([NSString stringWithFormat:
+            @"objects self_proc=%#llx self_proc_ro=%#llx self_task=%#llx "
+            @"self_map=%#llx self_space=%#llx self_thread=%#llx "
+            @"launchd_proc=%#llx launchd_task=%#llx",
+            objects.selfProc, objects.selfProcRO, objects.selfTask,
+            objects.selfMap, objects.selfSpace, objects.selfThread,
+            objects.launchdProc, objects.launchdTask]);
+        if (!ok) {
+            emit([NSString stringWithFormat:@"preflight FAILED: %@",
+                  error.localizedDescription ?: @"unknown error"]);
+        } else {
+            emit(@"preflight PASS (read-only)");
+        }
+        if (bulk) {
+            int closeStatus = krw_kread_bulk_session_end();
+            emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
+                                            : @"bulk read session: close FAILED");
+        }
+        done(ok ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }
 

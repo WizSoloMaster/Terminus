@@ -1,6 +1,7 @@
 #import "preflight.h"
 
 #import "offsets_24b156.h"
+#import "offsets_24b119.h"
 
 #import <mach/mach.h>
 #import <stdarg.h>
@@ -74,13 +75,34 @@ static BOOL RCIsKernelPointer(uint64_t value) {
         (value & 0xffffff8000000000ULL) == 0xffffff8000000000ULL;
 }
 
+static NSString *RCTargetMachine(void) {
+    return [RCSysctlString("hw.machine") lowercaseString];
+}
+
+static NSString *RCTargetBuild(void) {
+    return RCSysctlString("kern.osversion");
+}
+
+/* Returns the offsets table for the exact build, or NULL.  offsets_24b156.h
+ * is an iPad16,1 database, not a build-wide table: a build-only gate once
+ * admitted iPhone12,1 and dereferenced the iPad allproc address after an
+ * otherwise successful H11 KRW proof. */
+static const KRWRemoteCallOffsets *RCOffsetsForTarget(void) {
+    NSString *machine = RCTargetMachine();
+    NSString *build = RCTargetBuild();
+    if ([machine isEqualToString:@"ipad16,1"] &&
+        [build isEqualToString:@"24B156"]) {
+        return &kKRWRemoteCallOffsets24B156;
+    }
+    if ([machine isEqualToString:@"iphone15,2"] &&
+        [build isEqualToString:@"24b119"]) {
+        return &kKRWRemoteCallOffsets24B119;
+    }
+    return NULL;
+}
+
 BOOL krw_remotecall_preflight_is_supported(void) {
-    // offsets_24b156.h is an iPad16,1 database, not a build-wide table.
-    // A build-only gate admitted iPhone12,1 and dereferenced the iPad allproc
-    // address after an otherwise successful H11 KRW proof.
-    return [[RCSysctlString("hw.machine") lowercaseString]
-                isEqualToString:@"ipad16,1"] &&
-           [RCSysctlString("kern.osversion") isEqualToString:@"24B156"];
+    return RCOffsetsForTarget() != NULL;
 }
 
 /* Exact decode observed in mach_port_space_info at
@@ -96,9 +118,8 @@ static uint64_t RCDecodeIPCEntryTable(uint64_t raw) {
     return RCCanonicalize39(value);
 }
 
-static BOOL RCReadIPCEntryTable(uint64_t space, uint64_t *tableOut,
-                                NSError **error) {
-    const KRWRemoteCallOffsets *o = &kKRWRemoteCallOffsets24B156;
+static BOOL RCReadIPCEntryTable(const KRWRemoteCallOffsets *o, uint64_t space,
+                                uint64_t *tableOut, NSError **error) {
     uint64_t rawTable = 0;
     if (!RCRead64(space + o->ipc_space_table, &rawTable, error,
                   @"ipc_space.is_table")) return NO;
@@ -112,10 +133,10 @@ static BOOL RCReadIPCEntryTable(uint64_t space, uint64_t *tableOut,
     return YES;
 }
 
-static BOOL RCResolvePort(uint64_t table, mach_port_name_t name,
+static BOOL RCResolvePort(const KRWRemoteCallOffsets *o, uint64_t table,
+                          mach_port_name_t name,
                           uint64_t *kobject, NSError **error,
                           krw_log_block_t logger, NSString *label) {
-    const KRWRemoteCallOffsets *o = &kKRWRemoteCallOffsets24B156;
     uint64_t index = (uint64_t)name >> 8;
     if (index > (UINT64_MAX - table) / o->ipc_entry_size) {
         return RCFail(error, 21, @"IPC entry index overflow");
@@ -148,10 +169,10 @@ static BOOL RCResolvePort(uint64_t table, mach_port_name_t name,
     return YES;
 }
 
-static BOOL RCFindProcAtHead(uint64_t headAddress, pid_t wanted,
+static BOOL RCFindProcAtHead(const KRWRemoteCallOffsets *o,
+                             uint64_t headAddress, pid_t wanted,
                              uint64_t *found, NSError **error,
                              krw_log_block_t logger) {
-    const KRWRemoteCallOffsets *o = &kKRWRemoteCallOffsets24B156;
     uint64_t raw = 0;
     if (!RCRead64(headAddress, &raw, error, @"allproc.lh_first")) return NO;
     uint64_t proc = RCCanonicalize39(raw);
@@ -174,9 +195,9 @@ static BOOL RCFindProcAtHead(uint64_t headAddress, pid_t wanted,
         @"PID %d was not near allproc head", wanted]);
 }
 
-static BOOL RCTaskForProc(uint64_t proc, uint64_t *procRO, uint64_t *task,
+static BOOL RCTaskForProc(const KRWRemoteCallOffsets *o, uint64_t proc,
+                          uint64_t *procRO, uint64_t *task,
                           NSError **error) {
-    const KRWRemoteCallOffsets *o = &kKRWRemoteCallOffsets24B156;
     uint64_t raw = 0;
     if (!RCRead64(proc + o->proc_proc_ro, &raw, error,
                   @"proc.p_proc_ro")) return NO;
@@ -196,25 +217,63 @@ static BOOL RCTaskForProc(uint64_t proc, uint64_t *procRO, uint64_t *task,
 BOOL krw_remotecall_preflight(KRWRemoteCallObjects *objects,
                               krw_log_block_t logger,
                               NSError **error) {
-    if (!krw_remotecall_preflight_is_supported()) {
-        return RCFail(error, 1, @"RemoteCall offsets support 24B156 only");
+    const KRWRemoteCallOffsets *o = RCOffsetsForTarget();
+    if (!o) {
+        return RCFail(error, 1, [NSString stringWithFormat:
+            @"RemoteCall offsets do not cover %@/%@",
+            RCTargetMachine(), RCTargetBuild()]);
     }
     if (!krw_is_ready()) {
         return RCFail(error, 2, @"KRW is not initialized");
     }
 
-    const KRWRemoteCallOffsets *o = &kKRWRemoteCallOffsets24B156;
+    BOOL is119 = (o == &kKRWRemoteCallOffsets24B119);
     KRWInfo info = krw_info();
     KRWRemoteCallObjects result = {0};
-    RCLog(logger, @"RC PREFLIGHT begin slide=0x%016llx", info.kernelSlide);
+    RCLog(logger, @"RC PREFLIGHT begin target=%@/%@ slide=0x%016llx",
+          RCTargetMachine(), RCTargetBuild(), info.kernelSlide);
 
-    uint64_t allproc = o->allproc + info.kernelSlide;
-    if (!RCFindProcAtHead(allproc, getpid(), &result.selfProc,
+    /* kernproc is a pointer stored at a static slot.  Its p_list.le_prev
+     * points at the previous allproc element (launchd, PID 1); launchd's
+     * own le_prev is &allproc.lh_first.  That derives the allproc head
+     * address without a static allproc symbol. */
+    uint64_t raw = 0;
+    if (!RCRead64(o->kernproc + info.kernelSlide, &raw, error,
+                  @"kernproc slot")) return NO;
+    uint64_t kernproc = RCCanonicalize39(raw);
+    if (!RCIsKernelPointer(kernproc)) return RCFail(error, 24, @"invalid kernproc");
+
+    uint64_t headAddress = 0;
+    if (o->allproc) {
+        headAddress = o->allproc + info.kernelSlide;
+    } else {
+        if (!RCRead64(kernproc + o->proc_list_prev, &raw, error,
+                      @"kernproc.p_list.le_prev")) return NO;
+        uint64_t launchd = RCCanonicalize39(raw);
+        uint32_t launchdPID = 0;
+        if (!RCIsKernelPointer(launchd) ||
+            !RCRead32(launchd + o->proc_pid, &launchdPID, error,
+                      @"launchd.p_pid")) return NO;
+        if (launchdPID != 1) {
+            return RCFail(error, 25, [NSString stringWithFormat:
+                @"kernproc predecessor was PID %u, not launchd", launchdPID]);
+        }
+        if (!RCRead64(launchd + o->proc_list_prev, &raw, error,
+                      @"launchd.p_list.le_prev")) return NO;
+        headAddress = RCCanonicalize39(raw);
+        if (!RCIsKernelPointer(headAddress)) {
+            return RCFail(error, 26, @"invalid allproc head address");
+        }
+        RCLog(logger,
+              @"RC allproc derived head=0x%016llx from launchd=0x%016llx",
+              headAddress, launchd);
+    }
+
+    if (!RCFindProcAtHead(o, headAddress, getpid(), &result.selfProc,
                           error, logger)) return NO;
-    if (!RCTaskForProc(result.selfProc, &result.selfProcRO,
+    if (!RCTaskForProc(o, result.selfProc, &result.selfProcRO,
                        &result.selfTask, error)) return NO;
 
-    uint64_t raw = 0;
     if (!RCRead64(result.selfTask + o->task_bsd_info_ro, &raw, error,
                   @"task.bsd_info_ro")) return NO;
     if (RCCanonicalize39(raw) != result.selfProcRO) {
@@ -234,10 +293,10 @@ BOOL krw_remotecall_preflight(KRWRemoteCallObjects *objects,
     }
 
     uint64_t ipcTable = 0;
-    if (!RCReadIPCEntryTable(result.selfSpace, &ipcTable, error)) return NO;
+    if (!RCReadIPCEntryTable(o, result.selfSpace, &ipcTable, error)) return NO;
 
     uint64_t taskKobject = 0;
-    if (!RCResolvePort(ipcTable, mach_task_self(),
+    if (!RCResolvePort(o, ipcTable, mach_task_self(),
                        &taskKobject, error, logger, @"task-self")) return NO;
     if (taskKobject != result.selfTask) {
         return RCFail(error, 16, [NSString stringWithFormat:
@@ -246,11 +305,17 @@ BOOL krw_remotecall_preflight(KRWRemoteCallObjects *objects,
     }
 
     mach_port_t threadPort = mach_thread_self();
-    BOOL threadOK = RCResolvePort(ipcTable, threadPort,
+    BOOL threadOK = RCResolvePort(o, ipcTable, threadPort,
                                   &result.selfThread, error, logger,
                                   @"current-thread");
     mach_port_deallocate(mach_task_self(), threadPort);
     if (!threadOK) return NO;
+    if (RCCanonicalize39(result.selfThread) != 0 &&
+        result.selfThread != 0) {
+        RCLog(logger,
+              @"RC thread port kobject=0x%016llx self_thread=0x%016llx",
+              result.selfThread, result.selfThread);
+    }
 
     uint64_t tro = 0;
     if (!RCRead64(result.selfThread + o->thread_t_tro, &raw, error,
@@ -268,11 +333,95 @@ BOOL krw_remotecall_preflight(KRWRemoteCallObjects *objects,
         return RCFail(error, 19, @"thread_ro task back-reference mismatch");
     }
 
-    uint64_t kernproc = 0;
-    if (!RCRead64(o->kernproc + info.kernelSlide, &raw, error,
-                  @"kernproc")) return NO;
-    kernproc = RCCanonicalize39(raw);
-    if (!RCIsKernelPointer(kernproc)) return RCFail(error, 24, @"invalid kernproc");
+    /* Extra read-only probes for the 24B119 port: validate the remaining
+     * RemoteCall fields and discover proc.p_comm from the live proc.  These
+     * probes are diagnostic only: a failure is logged and does not change the
+     * preflight verdict (nor leave *error set on success). */
+    if (is119) {
+        NSError *probeError = nil;
+        uint32_t excGuard = 0;
+        uint16_t options = 0;
+        uint32_t excType = 0, excCodeLo = 0;
+        uint64_t mapEntry = 0, pmap = 0, ttep = 0;
+        BOOL excOK =
+            RCRead32(result.selfTask + o->task_exc_guard, &excGuard,
+                     &probeError, @"task.exc_guard") &&
+            RCRead(result.selfThread + o->thread_options, &options,
+                   sizeof(options), &probeError, @"thread.options") &&
+            RCRead32(result.selfThread + o->thread_mach_exc_info + 4,
+                     &excType, &probeError, @"thread.mach_exc_info.type") &&
+            RCRead32(result.selfThread + o->thread_mach_exc_info + 8,
+                     &excCodeLo, &probeError, @"thread.mach_exc_info.code");
+        if (excOK) {
+            RCLog(logger,
+                  @"RC 24B119 fields exc_guard=0x%x thread_options=0x%x "
+                  @"exc_type=%u exc_code_lo=0x%x",
+                  excGuard, options, excType, excCodeLo);
+        } else {
+            RCLog(logger, @"RC 24B119 field probe failed: %@",
+                  probeError.localizedDescription ?: @"unknown");
+        }
+
+        probeError = nil;
+        if (RCRead64(result.selfMap + 0x58, &mapEntry, &probeError,
+                     @"vm_map.pmap")) {
+            pmap = RCCanonicalize39(mapEntry);
+            if (RCIsKernelPointer(pmap) &&
+                RCRead64(pmap + 0x08, &ttep, &probeError, @"pmap.ttep")) {
+                ttep = RCCanonicalize39(ttep);
+                RCLog(logger,
+                      @"RC 24B119 map=0x%016llx pmap=0x%016llx ttep=0x%016llx",
+                      result.selfMap, pmap, ttep);
+            } else {
+                RCLog(logger, @"RC 24B119 vm_map.pmap invalid: 0x%016llx (%@)",
+                      mapEntry, probeError.localizedDescription ?: @"unknown");
+            }
+        } else {
+            RCLog(logger, @"RC 24B119 vm_map.pmap read failed: %@",
+                  probeError.localizedDescription ?: @"unknown");
+        }
+
+        /* Locate "Terminus" inside this proc's 16 KiB page; the match is the
+         * live p_comm offset (candidate 0x55c).  Reads stay inside the page. */
+        probeError = nil;
+        uint64_t pageBase = result.selfProc & ~(uint64_t)0x3fff;
+        uint64_t pageEnd = pageBase + 0x4000;
+        uint64_t scanStart = result.selfProc;
+        uint64_t scanEnd = result.selfProc + 0x768;
+        if (scanEnd > pageEnd) scanEnd = pageEnd;
+        const char needle[] = "Terminus";
+        int foundComm = -1;
+        uint8_t chunk[0x40];
+        for (uint64_t at = scanStart; at + sizeof(needle) <= scanEnd;
+             at += 0x30) {
+            size_t n = (at + sizeof(chunk) <= scanEnd) ? sizeof(chunk)
+                                                       : (size_t)(scanEnd - at);
+            if (!RCRead(at, chunk, n, &probeError, @"self proc page")) {
+                RCLog(logger, @"RC 24B119 p_comm scan read failed at 0x%016llx: %@",
+                      at, probeError.localizedDescription ?: @"unknown");
+                break;
+            }
+            for (size_t i = 0; i + sizeof(needle) <= n; i++) {
+                if (memcmp(chunk + i, needle, sizeof(needle) - 1) == 0) {
+                    foundComm = (int)(at - result.selfProc + i);
+                    break;
+                }
+            }
+            if (foundComm >= 0) break;
+        }
+        if (foundComm >= 0) {
+            uint8_t comm[16] = {0};
+            if (RCRead(result.selfProc + (uint64_t)foundComm, comm,
+                       sizeof(comm), &probeError, @"proc.p_comm")) {
+                RCLog(logger,
+                      @"RC 24B119 p_comm discovered at +0x%x \"%.16s\"",
+                      foundComm, (const char *)comm);
+            }
+        } else {
+            RCLog(logger, @"RC 24B119 p_comm scan: 'Terminus' not found in proc");
+        }
+    }
+
     if (!RCRead64(kernproc + o->proc_list_prev, &raw, error,
                   @"kernproc.p_list.le_prev")) return NO;
     result.launchdProc = RCCanonicalize39(raw);
@@ -284,7 +433,7 @@ BOOL krw_remotecall_preflight(KRWRemoteCallObjects *objects,
         return RCFail(error, 25, [NSString stringWithFormat:
             @"kernproc predecessor was PID %u, not launchd", launchdPID]);
     }
-    if (!RCTaskForProc(result.launchdProc, NULL, &result.launchdTask,
+    if (!RCTaskForProc(o, result.launchdProc, NULL, &result.launchdTask,
                        error)) return NO;
 
     RCLog(logger,

@@ -16,11 +16,13 @@ CFLAGS=(
   -F "$SDK/System/Library/Frameworks"
   -O2 -DNDEBUG -fno-strict-aliasing
   -I"$ROOT/src" -I"$ROOT/sources/krw" -I"$ROOT/sources/kaslr"
+  -I"$ROOT/demo/app/remotecall"
   -I"$ROOT/third_party/libgrabkernel2/include"
   -I"$ROOT/third_party/partial/include"
 )
 SRCS=(
   src/main.m
+  demo/app/remotecall/preflight.m
   sources/krw/krw.m sources/krw/hwx_layout.m sources/krw/krw_api.m
   sources/krw/libkrw_conformance.m sources/krw/transport.m sources/krw/target_profile.m
   sources/kaslr/kaslr_slide.c sources/kaslr/leak.c
