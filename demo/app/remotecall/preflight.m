@@ -80,7 +80,7 @@ static NSString *RCTargetMachine(void) {
 }
 
 static NSString *RCTargetBuild(void) {
-    return RCSysctlString("kern.osversion");
+    return [RCSysctlString("kern.osversion") lowercaseString];
 }
 
 /* Returns the offsets table for the exact build, or NULL.  offsets_24b156.h
@@ -91,7 +91,7 @@ static const KRWRemoteCallOffsets *RCOffsetsForTarget(void) {
     NSString *machine = RCTargetMachine();
     NSString *build = RCTargetBuild();
     if ([machine isEqualToString:@"ipad16,1"] &&
-        [build isEqualToString:@"24B156"]) {
+        [build isEqualToString:@"24b156"]) {
         return &kKRWRemoteCallOffsets24B156;
     }
     if ([machine isEqualToString:@"iphone15,2"] &&
