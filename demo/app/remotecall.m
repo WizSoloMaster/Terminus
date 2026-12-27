@@ -367,36 +367,28 @@ static int rc_run_gadget(mach_port_t thr, uint64_t gadget, uint64_t ptr,
     return 0;
 }
 
+static uint64_t rc_thread_by_port(mach_port_t port);
+
 static mach_port_t rc_new_thread(uint64_t task, uint64_t *baseOut)
 {
     if (!task || (task >> 48) != 0xffff) {
         NSLog(@"[rc] new thread: bad task %#llx", task);
         return 0;
     }
-    NSLog(@"[rc] new thread: task=%#llx list-before", task);
-    uint64_t before[RC_THREAD_MAX] = {0};
-    int nBefore = rc_task_thread_list(task, before, RC_THREAD_MAX);
-    NSLog(@"[rc] new thread: before=%d", nBefore);
     mach_port_t thr = MACH_PORT_NULL;
-    if (thread_create(mach_task_self(), &thr) != KERN_SUCCESS) return 0;
+    kern_return_t kr = thread_create(mach_task_self(), &thr);
+    if (kr != KERN_SUCCESS) {
+        NSLog(@"[rc] new thread: thread_create kr=%#x", kr);
+        return 0;
+    }
     NSLog(@"[rc] new thread: created port=%#x", thr);
-    usleep(20000);
-    uint64_t after[RC_THREAD_MAX] = {0};
-    int nAfter = rc_task_thread_list(task, after, RC_THREAD_MAX);
-    NSLog(@"[rc] new thread: after=%d", nAfter);
-    uint64_t found = 0;
-    for (int i = 0; i < nAfter && !found; i++) {
-        BOOL seen = NO;
-        for (int j = 0; j < nBefore; j++) {
-            if (before[j] == after[i]) { seen = YES; break; }
-        }
-        if (!seen) found = after[i];
-    }
-    if (!found) {
-        NSLog(@"[rc] new thread base not found (before=%d after=%d)",
-              nBefore, nAfter);
-    }
-    *baseOut = found;
+    // Resolve the kernel thread through its Mach port (the same IPC path the
+    // read-only preflight validated) instead of walking task.threads.  The
+    // list walk read cur+0x410 on the freshly created suspended thread and
+    // the kernel rebooted inside that read.
+    uint64_t base = rc_thread_by_port(thr);
+    NSLog(@"[rc] new thread: port base=%#llx", base);
+    *baseOut = base;
     return thr;
 }
 
