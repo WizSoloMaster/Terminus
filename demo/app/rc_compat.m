@@ -1,4 +1,6 @@
 #import "rc_compat.h"
+#import <fcntl.h>
+#import <unistd.h>
 
 // 24B156 static address of allproc (kernel __DATA).  Runtime address is
 // static + slide.  Obtained from the XPF-resolved symbol table on device:
@@ -243,21 +245,20 @@ void RCResetLog(void)
 
 void RCLogLine(NSString *line)
 {
-    static dispatch_once_t once;
-    if (!gRCLogHandle) {
-        if (![NSFileManager.defaultManager fileExistsAtPath:RCLogPath()]) {
-            [NSFileManager.defaultManager createFileAtPath:RCLogPath()
-                                                  contents:nil
-                                                attributes:nil];
-        }
-        gRCLogHandle = [NSFileHandle fileHandleForWritingAtPath:RCLogPath()];
-        [gRCLogHandle seekToEndOfFile];
-    }
-    (void)once;
     NSData *data = [[line stringByAppendingString:@"\n"]
         dataUsingEncoding:NSUTF8StringEncoding];
-    @try {
-        [gRCLogHandle writeData:data];
-    } @catch (__unused NSException *exception) {
+    if (!data.length) return;
+    int fd = open(RCLogPath().fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    size_t remaining = data.length;
+    while (remaining > 0) {
+        ssize_t n = write(fd, bytes, remaining);
+        if (n <= 0) break;
+        bytes += n;
+        remaining -= (size_t)n;
     }
+    fsync(fd);
+    close(fd);
 }

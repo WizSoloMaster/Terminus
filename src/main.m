@@ -265,6 +265,7 @@ static NSString *SystemValue(const char *name)
 @property(nonatomic) UIButton *pocButton;
 @property(nonatomic) UIButton *preflightButton;
 @property(nonatomic) UIButton *rcSelfTestButton;
+@property(nonatomic) UIButton *rcInstButton;
 @property(nonatomic) UIButton *runButton;
 @property(nonatomic) NSMutableArray<NSString *> *pendingLogs;
 @property(nonatomic) BOOL logFlushPending;
@@ -366,9 +367,19 @@ static NSString *SystemValue(const char *name)
     self.rcSelfTestButton.tintColor = UIColor.whiteColor;
     self.rcSelfTestButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
                                                                        weight:UIFontWeightSemibold];
-    [self.rcSelfTestButton setTitle:@"REMOTE CALL SELF-TEST (OWN TASK)" forState:UIControlStateNormal];
+    [self.rcSelfTestButton setTitle:@"RC EXCTEST + STATETEST (OWN TASK)" forState:UIControlStateNormal];
     [self.rcSelfTestButton addTarget:self action:@selector(runRemoteCallSelfTest)
                     forControlEvents:UIControlEventTouchUpInside];
+
+    self.rcInstButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.rcInstButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.rcInstButton.backgroundColor = [UIColor colorWithRed:0.45 green:0.10 blue:0.10 alpha:1.0];
+    self.rcInstButton.tintColor = UIColor.whiteColor;
+    self.rcInstButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
+                                                                    weight:UIFontWeightSemibold];
+    [self.rcInstButton setTitle:@"RC INSTTEST (OWN TASK)" forState:UIControlStateNormal];
+    [self.rcInstButton addTarget:self action:@selector(runRemoteCallInstTest)
+                forControlEvents:UIControlEventTouchUpInside];
 
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -386,6 +397,7 @@ static NSString *SystemValue(const char *name)
     [self.view addSubview:self.pocButton];
     [self.view addSubview:self.preflightButton];
     [self.view addSubview:self.rcSelfTestButton];
+    [self.view addSubview:self.rcInstButton];
     [self.view addSubview:self.runButton];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -419,8 +431,13 @@ static NSString *SystemValue(const char *name)
         [self.rcSelfTestButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.rcSelfTestButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.rcSelfTestButton.heightAnchor constraintEqualToConstant:44],
-        [self.rcSelfTestButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+        [self.rcSelfTestButton.bottomAnchor constraintEqualToAnchor:self.rcInstButton.topAnchor
                                                            constant:-8],
+        [self.rcInstButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.rcInstButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.rcInstButton.heightAnchor constraintEqualToConstant:44],
+        [self.rcInstButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+                                                        constant:-8],
         [self.runButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.runButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.runButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
@@ -458,23 +475,22 @@ static NSString *SystemValue(const char *name)
 {
     if (!self.logPath || !line.length) return;
     @synchronized (self.logPath) {
-        NSFileHandle *handle =
-            [NSFileHandle fileHandleForWritingAtPath:self.logPath];
-        if (handle == nil) {
-            [[NSFileManager defaultManager] createFileAtPath:self.logPath
-                                                    contents:nil
-                                                  attributes:nil];
-            handle = [NSFileHandle fileHandleForWritingAtPath:self.logPath];
+        NSData *data = [[line stringByAppendingString:@"\n"]
+            dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data.length) return;
+        int fd = open(self.logPath.fileSystemRepresentation,
+                      O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd < 0) return;
+        const uint8_t *bytes = (const uint8_t *)data.bytes;
+        size_t remaining = data.length;
+        while (remaining > 0) {
+            ssize_t n = write(fd, bytes, remaining);
+            if (n <= 0) break;
+            bytes += n;
+            remaining -= (size_t)n;
         }
-        if (handle == nil) return;
-        @try {
-            [handle seekToEndOfFile];
-            [handle writeData:[[line stringByAppendingString:@"\n"]
-                                  dataUsingEncoding:NSUTF8StringEncoding]];
-        } @catch (id exception) {
-        } @finally {
-            [handle closeFile];
-        }
+        fsync(fd);
+        close(fd);
     }
 }
 
@@ -557,6 +573,7 @@ static NSString *SystemValue(const char *name)
         self.pocButton.enabled = YES;
         self.preflightButton.enabled = YES;
         self.rcSelfTestButton.enabled = YES;
+        self.rcInstButton.enabled = YES;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
                          forState:UIControlStateNormal];
     });
@@ -570,6 +587,7 @@ static NSString *SystemValue(const char *name)
         self.pocButton.enabled = enabled;
         self.preflightButton.enabled = enabled;
         self.rcSelfTestButton.enabled = enabled;
+        self.rcInstButton.enabled = enabled;
     });
 }
 
@@ -605,6 +623,7 @@ static NSString *SystemValue(const char *name)
         self.pocButton.enabled = YES;
         self.preflightButton.enabled = YES;
         self.rcSelfTestButton.enabled = YES;
+        self.rcInstButton.enabled = YES;
         [self.runButton setTitle:@"RUN TESTS" forState:UIControlStateNormal];
     });
 }
@@ -1016,6 +1035,7 @@ static NSString *SystemValue(const char *name)
 
         int r2 = -999;
         if (r1 == 0) {
+            RCLogLine(@"[main] calling statetest");
             r2 = frankiesl0p_rc_statetest();
             emit([NSString stringWithFormat:@"statetest: %@ (%d)",
                   r2 == 0 ? @"PASS" : @"FAIL", r2]);
@@ -1024,27 +1044,68 @@ static NSString *SystemValue(const char *name)
             emit(@"statetest: SKIPPED (exctest failed)");
         }
 
-        int r3 = -999;
-        if (r1 == 0 && r2 == 0) {
-            r3 = frankiesl0p_rc_insttest();
-            emit([NSString stringWithFormat:@"insttest: %@ (%d)",
-                  r3 == 0 ? @"PASS" : @"FAIL", r3]);
-            RCLogLine([NSString stringWithFormat:@"[summary] insttest=%d", r3]);
-        } else {
-            emit(@"insttest: SKIPPED (earlier stage failed)");
-        }
-
         if (bulk) {
             int closeStatus = krw_kread_bulk_session_end();
             emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
                                             : @"bulk read session: close FAILED");
         }
-        BOOL ok = (r1 == 0 && r2 == 0 && r3 == 0);
+        BOOL ok = (r1 == 0 && r2 == 0);
         RCLogLine([NSString stringWithFormat:@"[summary] overall=%d",
                    ok ? 0 : -1]);
-        emit(ok ? @"self-test PASS"
-                : @"self-test FAILED (staged: later stages skipped after a failure)");
+        emit(ok ? @"self-test PASS (exctest+statetest)"
+                : @"self-test FAILED");
         done(ok ? KRWStatusOK : KRWStatusPrimitiveFailed);
+    });
+}
+
+- (void)runRemoteCallInstTest
+{
+    if (self.running) return;
+    self.running = YES;
+    [self setAllButtonsEnabled:NO];
+    self.output.text = self.headerText;
+    [self resetLogFile];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *report = [NSMutableArray array];
+        void (^emit)(NSString *) = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        void (^done)(int) = ^(int status) {
+            [self writeReportFile:report name:@"remote-call-insttest.txt"];
+            [self finishExternal:@"RC INSTTEST" status:status];
+        };
+        krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
+        emit(@"== RC INSTTEST (OWN TASK) ==");
+        int status = [self ensureReadyWithLogger:logger];
+        if (status != KRWStatusOK) {
+            emit([NSString stringWithFormat:@"init failed: %@",
+                  krw_last_error() ?: @"unknown"]);
+            done(status);
+            return;
+        }
+        KRWInfo info = krw_info();
+        rc_compat_init(info.kernelSlide);
+
+        BOOL bulk = (krw_kread_bulk_session_begin() == KRWStatusOK);
+        emit(bulk ? @"read mode: acknowledged bulk cache"
+                  : @"read mode: sealed single reads (slow)");
+        RCResetLog();
+        RCLogLine(@"== RC INSTTEST begin ==");
+        RCLogLine(@"[main] calling insttest");
+        int r = frankiesl0p_rc_insttest();
+        emit([NSString stringWithFormat:@"insttest: %@ (%d)",
+              r == 0 ? @"PASS" : @"FAIL", r]);
+        RCLogLine([NSString stringWithFormat:@"[summary] insttest=%d", r]);
+        if (bulk) {
+            int closeStatus = krw_kread_bulk_session_end();
+            emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
+                                            : @"bulk read session: close FAILED");
+        }
+        emit(r == 0 ? @"insttest PASS" : @"insttest FAILED");
+        done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }
 

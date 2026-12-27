@@ -524,8 +524,10 @@ static int rc_statetest_pipe(void)
     if (!stack || !rbuf) return -1;
     memset(stack, 0, 0x8000);
     void *readPtr = dlsym(RTLD_DEFAULT, "read");
-    NSLog(@"[rc] read=%p", readPtr);
-    if (!readPtr) return -1;
+    void *getpidPtr = dlsym(RTLD_DEFAULT, "getpid");
+    NSLog(@"[rc] read=%p getpid=%p fds=%d/%d", readPtr, getpidPtr,
+          fds[0], fds[1]);
+    if (!readPtr || !getpidPtr) return -1;
 
     rc_thread_state64 st;
     memset(&st, 0, sizeof(st));
@@ -550,9 +552,9 @@ static int rc_statetest_pipe(void)
 
     int ok = 0;
     if (statePtr && pc != 0 && lr == 0x401) {
-        uint64_t badPc = 0x1;
-        int w = krw_kwritebuf(statePtr + RC_OFF_STATE_PC, &badPc, 8);
-        NSLog(@"[rc] state PC patch w=%d", w);
+        uint64_t newPc = (uint64_t)(uintptr_t)getpidPtr;
+        int w = krw_kwritebuf(statePtr + RC_OFF_STATE_PC, &newPc, 8);
+        NSLog(@"[rc] state PC patch -> getpid w=%d", w);
         char b = 0x41;
         ssize_t wr = write(fds[1], &b, 1);
         NSLog(@"[rc] wake write=%zd", wr);
@@ -562,10 +564,11 @@ static int rc_statetest_pipe(void)
         kr = mach_msg(&exc.Head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
                       RC_EXCEPTION_MSG_SIZE, exPort, 5000, MACH_PORT_NULL);
         if (kr == KERN_SUCCESS) {
-            NSLog(@"[rc] fault state exception=%#x pc=%#llx lr=%#llx x0=%#llx",
+            NSLog(@"[rc] fault state exception=%#x pc=%#llx lr=%#llx x0=%#llx want=%#llx",
                   exc.exception, exc.threadState.__pc, exc.threadState.__lr,
-                  exc.threadState.__x[0]);
-            ok = (exc.threadState.__pc == 0x1);
+                  exc.threadState.__x[0], (uint64_t)getpid());
+            ok = (exc.threadState.__x[0] == (uint64_t)getpid() &&
+                  exc.threadState.__pc == 0x401);
             rc_reply_with_state(&exc, &exc.threadState);
         } else {
             NSLog(@"[rc] no fault exception kr=%#x (%s)", kr,
