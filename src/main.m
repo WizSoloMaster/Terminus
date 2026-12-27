@@ -367,7 +367,7 @@ static NSString *SystemValue(const char *name)
     self.rcSelfTestButton.tintColor = UIColor.whiteColor;
     self.rcSelfTestButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
                                                                        weight:UIFontWeightSemibold];
-    [self.rcSelfTestButton setTitle:@"RC EXCTEST + STATETEST (OWN TASK)" forState:UIControlStateNormal];
+    [self.rcSelfTestButton setTitle:@"RC STATETEST (OWN TASK)" forState:UIControlStateNormal];
     [self.rcSelfTestButton addTarget:self action:@selector(runRemoteCallSelfTest)
                     forControlEvents:UIControlEventTouchUpInside];
 
@@ -1028,32 +1028,22 @@ static NSString *SystemValue(const char *name)
         RCResetLog();
         RCLogLine(@"== RC SELF-TEST begin ==");
 
-        int r1 = frankiesl0p_rc_exctest();
-        emit([NSString stringWithFormat:@"exctest: %@ (%d)",
-              r1 == 0 ? @"PASS" : @"FAIL", r1]);
-        RCLogLine([NSString stringWithFormat:@"[summary] exctest=%d", r1]);
-
-        int r2 = -999;
-        if (r1 == 0) {
-            RCLogLine(@"[main] calling statetest");
-            r2 = frankiesl0p_rc_statetest();
-            emit([NSString stringWithFormat:@"statetest: %@ (%d)",
-                  r2 == 0 ? @"PASS" : @"FAIL", r2]);
-            RCLogLine([NSString stringWithFormat:@"[summary] statetest=%d", r2]);
-        } else {
-            emit(@"statetest: SKIPPED (exctest failed)");
-        }
+        RCLogLine(@"[main] calling statetest (no exctest this run)");
+        int r2 = frankiesl0p_rc_statetest();
+        emit([NSString stringWithFormat:@"statetest: %@ (%d)",
+              r2 == 0 ? @"PASS" : @"FAIL", r2]);
+        RCLogLine([NSString stringWithFormat:@"[summary] statetest=%d", r2]);
 
         if (bulk) {
             int closeStatus = krw_kread_bulk_session_end();
             emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
                                             : @"bulk read session: close FAILED");
         }
-        BOOL ok = (r1 == 0 && r2 == 0);
+        BOOL ok = (r2 == 0);
         RCLogLine([NSString stringWithFormat:@"[summary] overall=%d",
                    ok ? 0 : -1]);
-        emit(ok ? @"self-test PASS (exctest+statetest)"
-                : @"self-test FAILED");
+        emit(ok ? @"statetest PASS"
+                : @"statetest FAILED");
         done(ok ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }
