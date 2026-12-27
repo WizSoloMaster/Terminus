@@ -82,6 +82,18 @@ static mach_port_t rc_create_exception_port(void)
     return port;
 }
 
+// Park a thread that just took a non-fatal exception instead of replying with
+// its faulting state again: re-injecting the same fault made the thread fault
+// a second time into the exception port right after we terminated the thread
+// and destroyed the port, which destabilised the kernel.  Resume it into a
+// harmless spin and terminate it on the next line.
+static void rc_park_spin(void)
+{
+    for (;;) {
+        __asm__ volatile("yield");
+    }
+}
+
 static void rc_reply_with_state(rc_exception_message *exc,
                                 rc_thread_state64 *state)
 {
@@ -190,7 +202,10 @@ int frankiesl0p_rc_exctest(void)
         ok = (ret == (uint64_t)getpid());
         NSLog(@"[rc] captured return=%#llx expected=%#llx -> %s", ret,
               (uint64_t)getpid(), ok ? "PASS" : "MISMATCH");
-        rc_reply_with_state(&exc, &exc.threadState);
+        rc_thread_state64 parked = exc.threadState;
+        parked.__pc = (uint64_t)(uintptr_t)rc_park_spin;
+        parked.__lr = 0x401;
+        rc_reply_with_state(&exc, &parked);
     } else {
         NSLog(@"[rc] exception receive failed");
     }
@@ -354,13 +369,21 @@ static int rc_run_gadget(mach_port_t thr, uint64_t gadget, uint64_t ptr,
 
 static mach_port_t rc_new_thread(uint64_t task, uint64_t *baseOut)
 {
+    if (!task || (task >> 48) != 0xffff) {
+        NSLog(@"[rc] new thread: bad task %#llx", task);
+        return 0;
+    }
+    NSLog(@"[rc] new thread: task=%#llx list-before", task);
     uint64_t before[RC_THREAD_MAX] = {0};
     int nBefore = rc_task_thread_list(task, before, RC_THREAD_MAX);
+    NSLog(@"[rc] new thread: before=%d", nBefore);
     mach_port_t thr = MACH_PORT_NULL;
     if (thread_create(mach_task_self(), &thr) != KERN_SUCCESS) return 0;
+    NSLog(@"[rc] new thread: created port=%#x", thr);
     usleep(20000);
     uint64_t after[RC_THREAD_MAX] = {0};
     int nAfter = rc_task_thread_list(task, after, RC_THREAD_MAX);
+    NSLog(@"[rc] new thread: after=%d", nAfter);
     uint64_t found = 0;
     for (int i = 0; i < nAfter && !found; i++) {
         BOOL seen = NO;
@@ -504,11 +527,18 @@ static int rc_statetest_pipe(void)
     NSLog(@"[rc] statetest(pipe) start");
     jbinfo_initialize_boot_constants();
     libjailbreak_translation_init();
-    uint64_t task = proc_self() + ksizeof(proc);
+    NSLog(@"[rc] statetest(pipe) proc_self");
+    uint64_t selfProc = proc_self();
+    NSLog(@"[rc] statetest(pipe) selfProc=%#llx", selfProc);
+    if (!selfProc) return -1;
+    uint64_t task = selfProc + ksizeof(proc);
+    NSLog(@"[rc] statetest(pipe) task=%#llx", task);
 
     int fds[2] = {-1, -1};
     if (pipe(fds) != 0) return -1;
+    NSLog(@"[rc] statetest(pipe) pipe ok %d/%d", fds[0], fds[1]);
     mach_port_t exPort = rc_create_exception_port();
+    NSLog(@"[rc] statetest(pipe) exPort=%#x", exPort);
     if (!exPort) return -1;
 
     uint64_t base = 0;
@@ -569,7 +599,10 @@ static int rc_statetest_pipe(void)
                   exc.threadState.__x[0], (uint64_t)getpid());
             ok = (exc.threadState.__x[0] == (uint64_t)getpid() &&
                   exc.threadState.__pc == 0x401);
-            rc_reply_with_state(&exc, &exc.threadState);
+            rc_thread_state64 parked = exc.threadState;
+            parked.__pc = (uint64_t)(uintptr_t)rc_park_spin;
+            parked.__lr = 0x401;
+            rc_reply_with_state(&exc, &parked);
         } else {
             NSLog(@"[rc] no fault exception kr=%#x (%s)", kr,
                   mach_error_string(kr));
