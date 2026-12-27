@@ -24,6 +24,7 @@ static NSString *SystemValue(const char *name)
 @property(nonatomic) BOOL logFlushPending;
 @property(nonatomic) BOOL running;
 @property(nonatomic) BOOL autoStarted;
+@property(nonatomic, copy) NSString *logPath;
 @end
 
 @implementation TerminusViewController
@@ -50,6 +51,19 @@ static NSString *SystemValue(const char *name)
     self.output.alwaysBounceVertical = YES;
     self.output.text = self.headerText;
     self.pendingLogs = [NSMutableArray array];
+
+    // Files-app log export: UIFileSharingEnabled exposes Documents, so the
+    // per-run log below can be copied out from Files > On My iPhone >
+    // Terminus without a computer.
+    NSURL *documents = [[[NSFileManager defaultManager]
+        URLsForDirectory:NSDocumentDirectory
+               inDomains:NSUserDomainMask] firstObject];
+    if (documents) {
+        NSString *name = [NSString stringWithFormat:@"terminus-%@-%@.log",
+                          SystemValue("hw.machine"),
+                          SystemValue("kern.osversion")];
+        self.logPath = [[documents URLByAppendingPathComponent:name] path];
+    }
 
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
@@ -90,10 +104,47 @@ static NSString *SystemValue(const char *name)
     [self run];
 }
 
+- (void)resetLogFile
+{
+    if (!self.logPath) return;
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss ZZZ";
+    NSString *head = [NSString stringWithFormat:@"%@started: %@\n",
+                      self.headerText,
+                      [formatter stringFromDate:[NSDate date]]];
+    [head writeToFile:self.logPath
+           atomically:YES
+             encoding:NSUTF8StringEncoding
+                error:nil];
+}
+
+- (void)appendLogFile:(NSString *)line
+{
+    if (!self.logPath || !line.length) return;
+    NSFileHandle *handle =
+        [NSFileHandle fileHandleForWritingAtPath:self.logPath];
+    if (handle == nil) {
+        [[NSFileManager defaultManager] createFileAtPath:self.logPath
+                                                contents:nil
+                                              attributes:nil];
+        handle = [NSFileHandle fileHandleForWritingAtPath:self.logPath];
+    }
+    if (handle == nil) return;
+    @try {
+        [handle seekToEndOfFile];
+        [handle writeData:[[line stringByAppendingString:@"\n"]
+                              dataUsingEncoding:NSUTF8StringEncoding]];
+    } @catch (id exception) {
+    } @finally {
+        [handle closeFile];
+    }
+}
+
 - (void)appendNow:(NSString *)line
 {
     self.output.text = [self.output.text stringByAppendingFormat:@"%@\n", line];
     [self.output scrollRangeToVisible:NSMakeRange(self.output.text.length, 0)];
+    [self appendLogFile:line];
 }
 
 - (void)flushLogs
@@ -142,6 +193,9 @@ static NSString *SystemValue(const char *name)
 - (void)finish:(int)status
 {
     dispatch_async(dispatch_get_main_queue(), ^{
+        [self appendNow:[NSString stringWithFormat:
+            @"\n== RESULT: %@ (status %d) ==",
+            status == KRWStatusOK ? @"PASS" : @"FAIL", status]];
         self.running = NO;
         self.runButton.enabled = status != KRWStatusOK;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
@@ -155,6 +209,7 @@ static NSString *SystemValue(const char *name)
     self.running = YES;
     self.runButton.enabled = NO;
     self.output.text = self.headerText;
+    [self resetLogFile];
     [self.runButton setTitle:@"INITIALIZING" forState:UIControlStateNormal];
     [self appendStage:@"1/2  Initialize"];
     [self append:@"Resolving KASLR and preparing the kernel primitive."];
