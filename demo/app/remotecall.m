@@ -495,9 +495,101 @@ static uint64_t rc_saved_state_ptr(uint64_t threadBase)
     return rc_unpac_ptr(raw);
 }
 
+#if defined(RC_TARGET_24B119)
+// 24B119 (xnu 13432) removed the legacy mach_msg_trap Mach trap: calling it
+// returns KERN_NOT_SUPPORTED (46), so the original mach_msg_trap-based
+// statetest faults at LR before it can block.  Use read() on an empty pipe.
+static int rc_statetest_pipe(void)
+{
+    NSLog(@"[rc] statetest(pipe) start");
+    jbinfo_initialize_boot_constants();
+    libjailbreak_translation_init();
+    uint64_t task = proc_self() + ksizeof(proc);
+
+    int fds[2] = {-1, -1};
+    if (pipe(fds) != 0) return -1;
+    mach_port_t exPort = rc_create_exception_port();
+    if (!exPort) return -1;
+
+    uint64_t base = 0;
+    mach_port_t thr = rc_new_thread(task, &base);
+    NSLog(@"[rc] state thread port=%#x base=%#llx", thr, base);
+    if (!thr || !base) return -1;
+
+    thread_set_exception_ports(thr, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION,
+        exPort, EXCEPTION_STATE | MACH_EXCEPTION_CODES, ARM_THREAD_STATE64);
+
+    void *stack = malloc(0x8000);
+    void *rbuf = calloc(1, 0x100);
+    if (!stack || !rbuf) return -1;
+    memset(stack, 0, 0x8000);
+    void *readPtr = dlsym(RTLD_DEFAULT, "read");
+    NSLog(@"[rc] read=%p", readPtr);
+    if (!readPtr) return -1;
+
+    rc_thread_state64 st;
+    memset(&st, 0, sizeof(st));
+    st.__sp = (uint64_t)(uintptr_t)stack + 0x7000;
+    st.__pc = (uint64_t)(uintptr_t)readPtr;
+    st.__lr = 0x401;
+    st.__x[0] = (uint64_t)fds[0];
+    st.__x[1] = (uint64_t)(uintptr_t)rbuf;
+    st.__x[2] = 1;
+    kern_return_t kr = thread_set_state(thr, ARM_THREAD_STATE64,
+        (thread_state_t)&st, ARM_THREAD_STATE64_COUNT);
+    if (kr == KERN_SUCCESS) kr = thread_resume(thr);
+    NSLog(@"[rc] blocked thread bootstrap kr=%#x (%s)", kr,
+          mach_error_string(kr));
+
+    usleep(150000);
+    uint64_t statePtr = rc_saved_state_ptr(base);
+    uint64_t pc = statePtr ? kread64(statePtr + RC_OFF_STATE_PC) : 0;
+    uint64_t lr = statePtr ? kread64(statePtr + RC_OFF_STATE_LR) : 0;
+    uint64_t sp = statePtr ? kread64(statePtr + RC_OFF_STATE_SP) : 0;
+    NSLog(@"[rc] state ptr=%#llx pc=%#llx lr=%#llx sp=%#llx", statePtr, pc, lr, sp);
+
+    int ok = 0;
+    if (statePtr && pc != 0 && lr == 0x401) {
+        uint64_t badPc = 0x1;
+        int w = krw_kwritebuf(statePtr + RC_OFF_STATE_PC, &badPc, 8);
+        NSLog(@"[rc] state PC patch w=%d", w);
+        char b = 0x41;
+        ssize_t wr = write(fds[1], &b, 1);
+        NSLog(@"[rc] wake write=%zd", wr);
+
+        rc_exception_message exc;
+        memset(&exc, 0, sizeof(exc));
+        kr = mach_msg(&exc.Head, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+                      RC_EXCEPTION_MSG_SIZE, exPort, 5000, MACH_PORT_NULL);
+        if (kr == KERN_SUCCESS) {
+            NSLog(@"[rc] fault state exception=%#x pc=%#llx lr=%#llx x0=%#llx",
+                  exc.exception, exc.threadState.__pc, exc.threadState.__lr,
+                  exc.threadState.__x[0]);
+            ok = (exc.threadState.__pc == 0x1);
+            rc_reply_with_state(&exc, &exc.threadState);
+        } else {
+            NSLog(@"[rc] no fault exception kr=%#x (%s)", kr,
+                  mach_error_string(kr));
+        }
+    }
+
+    thread_terminate(thr);
+    mach_port_destruct(mach_task_self(), exPort, 0, 0);
+    close(fds[0]);
+    close(fds[1]);
+    free(stack);
+    free(rbuf);
+    NSLog(@"[rc] statetest(pipe) done ok=%d", ok);
+    return ok ? 0 : -1;
+}
+#endif
+
 int frankiesl0p_rc_statetest(void)
 {
     NSLog(@"[rc] statetest start");
+#if defined(RC_TARGET_24B119)
+    return rc_statetest_pipe();
+#endif
     jbinfo_initialize_boot_constants();
     libjailbreak_translation_init();
     uint64_t task = proc_self() + ksizeof(proc);
