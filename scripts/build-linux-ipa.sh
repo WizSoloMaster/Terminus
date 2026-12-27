@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SDK="${IPHONEOS_SDK:?set IPHONEOS_SDK to an iPhoneOS SDK (27.x)}"
 OUT="${OUT:-$ROOT/build/linux}"
+PROFILE="${PROFILE:-iphone15,2-24B156}"
 CC="${CC:-clang-19}"
 LD="${LD:-/usr/bin/ld64.lld-19}"
 rm -rf "$OUT"
@@ -57,7 +58,7 @@ printf 'APPL????' > "$APP/PkgInfo"
 cp "$ROOT"/resources/*.hwx "$APP/"
 if [[ -n "${KERNELCACHE:-}" && -f "$KERNELCACHE" ]]; then
   # Bundled raw fileset kernelcache for the exact profile (offline runs).
-  cp "$KERNELCACHE" "$APP/kernelcache.iphone15,2-24B156"
+  cp "$KERNELCACHE" "$APP/kernelcache.$PROFILE"
 fi
 if [[ -f "$ROOT/src/assets.xcassets/appicon.appiconset/terminus-1024.png" ]]; then
   cp "$ROOT/src/assets.xcassets/appicon.appiconset/terminus-1024.png" "$APP/AppIcon60x60@3x.png"
