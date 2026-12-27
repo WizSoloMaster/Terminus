@@ -730,111 +730,69 @@ static NSString *SystemValue(const char *name)
                 @"own proc=%#llx proc_ro=%#llx task=%#llx cred=%#llx (uid/ruid %u/%u)",
                 ownProc, ownProcRo, ownTask, ownCred, myuid, myeuid]);
             if (IsKernelPointer(ownTask)) {
-                uint8_t taskBuf[0x1000];
-                size_t tlen = KReadObjectPartial(ownTask, taskBuf, sizeof(taskBuf));
+                // iPhone15,2 / 24B119 offsets derived statically from the bundled
+                // kernelcache:
+                //  task_threads impl 0xfffffff00a240344:
+                //    ldr x25,[task,#0x50]!  (task.threads head, singly-linked)
+                //    ldr x25,[thread,#0x400] (thread.task_threads.next)
+                //  get_thread_ro 0xfffffff00a277104: ldr x1,[thread,#0x410],
+                //    validates owner (tro+0x0) == thread;
+                //  tro_proc at +0x18 (read in thread_set_exception_ports_internal
+                //    0xfffffff00a1fa7bc), tro_task at +0x28.
+                const uint32_t kTB_TaskThreads = 0x50;
+                const uint32_t kTB_TaskThreadCount = 0x78;
+                const uint32_t kTB_ThreadChainNext = 0x400;
+                const uint32_t kTB_ThreadTTro = 0x410;
+                const uint32_t kTB_TroOwner = 0x0;
+                const uint32_t kTB_TroProc = 0x18;
+                const uint32_t kTB_TroTask = 0x28;
+
+                uint32_t threadCount = 0;
+                KRead32(ownTask + kTB_TaskThreadCount, &threadCount);
                 emit([NSString stringWithFormat:
-                    @"task object @%#llx: read %zu bytes", ownTask, tlen]);
-                struct { int off; int n; uint64_t first; BOOL countOK; } qc[24];
-                int nq = 0;
-                for (int off = 0; off + 0x40 <= (int)tlen && nq < 24; off += 8) {
-                    uint64_t nx = 0, pv = 0;
-                    memcpy(&nx, taskBuf + off, 8);
-                    memcpy(&pv, taskBuf + off + 8, 8);
-                    if (!IsKernelPointer(nx) || !IsKernelPointer(pv)) continue;
-                    // Queue nodes are zone objects; never probe a pointer outside
-                    // the zone map (an unmapped page would fault the kernel).
-                    if (gZoneMapMin && (!InZoneRange(nx) || !InZoneRange(pv)))
-                        continue;
-                    uint64_t head = ownTask + (uint64_t)off;
-                    if (nx == head || pv == head) continue;
-                    uint64_t chk = 0;
-                    if (!KRead64(nx + 8, &chk) || chk != head) continue;
-                    if (!KRead64(pv, &chk) || chk != head) continue;
-                    uint64_t first = 0;
-                    int n = KQueueCount(head, &first);
-                    if (n <= 0) continue;
-                    BOOL ok = NO;
-                    uint32_t tc = 0;
-                    if (KRead32(head + 0x28, &tc) && (int)tc == n) {
-                        uint32_t ac = 0;
-                        ok = KRead32(head + 0x2c, &ac) &&
-                             ac > 0 && ac <= (uint32_t)n;
-                    }
-                    qc[nq].off = off;
-                    qc[nq].n = n;
-                    qc[nq].first = first;
-                    qc[nq].countOK = ok;
-                    nq++;
+                    @"task.thread_count@task+%#x = %u", kTB_TaskThreadCount, threadCount]);
+
+                uint64_t head = ownTask + kTB_TaskThreads;
+                uint64_t node = 0;
+                if (!KRead64(head, &node) || !IsKernelPointer(node) ||
+                    (gZoneMapMin && !InZoneRange(node)) || node == head) {
+                    node = 0;
                 }
-                int pick = -1;
-                for (int i = 0; i < nq; i++) {
-                    if (qc[i].countOK) { pick = i; break; }
-                }
-                if (pick < 0 && nq > 0) pick = 0;
-                for (int i = 0; i < nq; i++) {
+                if (node == 0) {
                     emit([NSString stringWithFormat:
-                        @"  queue task+%#x: %d nodes%@%@",
-                        qc[i].off, qc[i].n,
-                        qc[i].countOK ? @" (thread_count matches)" : @"",
-                        i == pick ? @"  <-- used" : @""]);
-                }
-                if (pick >= 0) {
-                    uint64_t node = qc[pick].first;
-                    uint64_t head = ownTask + (uint64_t)qc[pick].off;
-                    for (int ti = 0; ti < qc[pick].n && ti < 8; ti++) {
-                        uint64_t back = 0;
-                        BOOL haveBack = NO;
-                        for (uint64_t d = 0; d <= 0x48; d += 8) {
-                            uint64_t v = 0;
-                            if (KRead64(node + d, &v) && v == ownTask) {
-                                back = d;
-                                haveBack = YES;
-                                break;
-                            }
-                        }
-                        NSString *tro = @"tro=not found";
-                        for (int64_t d = -0x40; d <= 0x80; d += 8) {
-                            uint64_t p = 0;
-                            if (!KRead64(node + (uint64_t)d, &p) ||
-                                !IsKernelPointer(p)) continue;
-                            if (gZoneMapMin && !InZoneRange(p)) continue;
-                            if (p == ownTask || p == ownProc) continue;
-                            uint8_t pbuf[0x48];
-                            if (!KReadSpan(p, pbuf, sizeof(pbuf))) continue;
-                            int offProc = -1, offTask = -1;
-                            for (int k = 0; k + 8 <= 0x48; k += 8) {
-                                uint64_t v = 0;
-                                memcpy(&v, pbuf + k, 8);
-                                if (v == ownProc && offProc < 0) offProc = k;
-                                if (v == ownTask && offTask < 0) offTask = k;
-                            }
-                            if (offProc >= 0 || offTask >= 0) {
-                                tro = [NSString stringWithFormat:
-                                    @"tro=%#llx(proc@+%#x task@+%#x)",
-                                    p, offProc, offTask];
-                                break;
-                            }
-                        }
-                        if (haveBack) {
-                            emit([NSString stringWithFormat:
-                                @"  thread[%d] chain=%#llx t_task@node+%#llx %@",
-                                ti, node, back, tro]);
-                        } else {
-                            emit([NSString stringWithFormat:
-                                @"  thread[%d] chain=%#llx t_task=not in node..+0x48 %@",
-                                ti, node, tro]);
-                        }
-                        uint64_t nx = 0;
-                        if (!KRead64(node, &nx) || nx == head) break;
-                        if (gZoneMapMin && !InZoneRange(nx)) break;
-                        node = nx;
-                    }
-                    if (qc[pick].n > 8) {
-                        emit([NSString stringWithFormat:
-                            @"  (+%d more threads not printed)", qc[pick].n - 8]);
-                    }
+                        @"thread queue @task+%#x: empty or unreadable", kTB_TaskThreads]);
                 } else {
-                    emit(@"  no valid queue head found in the task object");
+                    emit([NSString stringWithFormat:
+                        @"thread queue @task+%#x -> %#llx", kTB_TaskThreads, node]);
+                }
+
+                uint64_t startNode = node;
+                int ti = 0;
+                for (; node != 0 && node != head && ti < 8; ti++) {
+                    uint64_t next = 0, tro = 0;
+                    BOOL hasNext = KRead64(node + kTB_ThreadChainNext, &next) &&
+                                   IsKernelPointer(next);
+                    BOOL hasTro = KRead64(node + kTB_ThreadTTro, &tro) &&
+                                  IsKernelPointer(tro) &&
+                                  (!gZoneMapMin || InZoneRange(tro));
+                    NSString *troDesc = @"tro=unreadable/out-of-zone";
+                    if (hasTro) {
+                        uint64_t owner = 0, troProc = 0, troTask = 0;
+                        BOOL ownerOK = KRead64(tro + kTB_TroOwner, &owner) && owner == node;
+                        BOOL procOK = KRead64(tro + kTB_TroProc, &troProc) && troProc == ownProc;
+                        BOOL taskOK = KRead64(tro + kTB_TroTask, &troTask) && troTask == ownTask;
+                        troDesc = [NSString stringWithFormat:
+                            @"tro=%#llx owner=%@ proc=%#llx(%@) task=%#llx(%@)",
+                            tro, ownerOK ? @"ok" : @"MISMATCH",
+                            troProc, procOK ? @"ok" : @"MISMATCH",
+                            troTask, taskOK ? @"ok" : @"MISMATCH"];
+                    }
+                    emit([NSString stringWithFormat:
+                        @"  thread[%d] @%#llx chain_next=%#llx %@",
+                        ti, node, hasNext ? next : 0, troDesc]);
+                    if (!hasNext || next == head || next == startNode) break;
+                    if (gZoneMapMin && !InZoneRange(next)) break;
+                    node = next;
                 }
             } else {
                 emit(@"own task pointer invalid");
