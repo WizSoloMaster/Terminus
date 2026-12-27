@@ -50,7 +50,7 @@ static BOOL KRead64(uint64_t address, uint64_t *value)
 
 static BOOL KRead32(uint64_t address, uint32_t *value)
 {
-    return KReadAt(address, value, sizeof(*value)) == KRWStatusOK;
+    return KReadAt(address, value, sizeof(*value));
 }
 
 // Read a span in bounded chunks so one unmapped tail does not fail a whole
@@ -798,47 +798,29 @@ static NSString *SystemValue(const char *name)
             emit(@"own proc not in allproc window; task/threads skipped");
         }
 
-        // 5) zone map: locate the 24 GiB {min,max} range in rw kernel data
+        // 5) zone map: zone_info.zi_map_range at a static address found in
+        // the 24B119 kernelcache (panic's "Zone map:" print reads [x19] and
+        // [x19+8] at 0xfffffff007bcb090). One 16-byte read.
         emit(@"zone map:");
-        if (!bulk) {
-            emit(@"  skipped: needs the acknowledged bulk read session");
-        } else {
-            const uint64_t kZoneMapSize = 0x600000000ULL; // 24 GiB
-            struct { const char *name; uint64_t va; uint64_t size; } zsegs[] = {
-                {"__DATA",      0xfffffff00ace4000ULL, 0xd4000},
-                {"__KLDDATA",   0xfffffff00acdc000ULL, 0x8000},
-                {"__BOOTDATA",  0xfffffff00adb8000ULL, 0x44000},
-            };
-            int matches = 0;
-            for (size_t si = 0; si < sizeof(zsegs) / sizeof(zsegs[0]); si++) {
-                uint64_t rva = zsegs[si].va - kStaticKernelBase + info.kernelBase;
-                size_t sz = (size_t)zsegs[si].size;
-                uint8_t *buf = malloc(sz);
-                if (!buf) continue;
-                if (KReadSpan(rva, buf, sz)) {
-                    for (size_t o = 0; o + 16 <= sz; o += 8) {
-                        uint64_t a = 0, b = 0;
-                        memcpy(&a, buf + o, 8);
-                        memcpy(&b, buf + o + 8, 8);
-                        if (!IsKernelPointer(a) || !IsKernelPointer(b)) continue;
-                        if (b <= a || (b - a) != kZoneMapSize) continue;
-                        if ((a & 0x3fffULL) || (b & 0x3fffULL)) continue;
-                        if (a >= 0xfffffff000000000ULL) continue;
-                        matches++;
-                        emit([NSString stringWithFormat:
-                            @"  candidate @%#llx (%s+%#zx): %#llx-%#llx (24 GiB) task=%@ cred=%@ proc=%@",
-                            rva + (uint64_t)o, zsegs[si].name, o, a, b,
-                            (ownTask >= a && ownTask < b) ? @"IN" : @"out",
-                            (ownCred >= a && ownCred < b) ? @"IN" : @"out",
-                            (ownProc >= a && ownProc < b) ? @"IN" : @"out"]);
-                    }
-                } else {
-                    emit([NSString stringWithFormat:@"  %s read FAILED", zsegs[si].name]);
-                }
-                free(buf);
-            }
-            if (!matches) {
-                emit(@"  no 24 GiB {min,max} pair found in scanned data segments");
+        {
+            const uint64_t kStaticZoneMapRange = 0xfffffff007bcb090ULL;
+            uint64_t zmAddr = kStaticZoneMapRange + slide;
+            uint64_t zmin = 0, zmax = 0;
+            if (KRead64(zmAddr, &zmin) && KRead64(zmAddr + 8, &zmax) &&
+                IsKernelPointer(zmin) && IsKernelPointer(zmax) && zmax > zmin) {
+                emit([NSString stringWithFormat:
+                    @"range @%#llx: %#llx-%#llx size=%#llx%@",
+                    zmAddr, zmin, zmax, zmax - zmin,
+                    (zmax - zmin) == 0x600000000ULL ? @" (24 GiB)" : @" (unexpected size)"]);
+                emit([NSString stringWithFormat:
+                    @"in range: task=%@ cred=%@ proc=%@",
+                    (ownTask >= zmin && ownTask < zmax) ? @"IN" : @"out",
+                    (ownCred >= zmin && ownCred < zmax) ? @"IN" : @"out",
+                    (ownProc >= zmin && ownProc < zmax) ? @"IN" : @"out"]);
+            } else {
+                emit([NSString stringWithFormat:
+                    @"range read failed at %#llx (%#llx / %#llx)",
+                    zmAddr, zmin, zmax]);
             }
         }
 
