@@ -443,8 +443,10 @@ static const KRWTargetProfile kProfiles[] = {
         .zeroMapCount = 1,
     },
     {
-        // iPhone 14 Pro (d73ap), A16, on 27.2 24B119.  Derived profile,
-        // not yet validated on an iPhone15,2; see
+        // iPhone 14 Pro (d73ap), A16, on 27.2 24B119.  Runtime-validated on
+        // an iPhone15,2 on 2026-12-27 (KRW PROOF PASS total_ms=62270,
+        // capabilities=0xbff, kread/kwrite/clean checks PASS, neighbors
+        // preserved, restore exact); see
         // device_profiles/iphone15,2-24b119.json.  Kernel addresses come
         // from the exact 24B119 kernelcache (KernelManagement_host-514.40.8;
         // decoded fileset sha256
@@ -458,7 +460,8 @@ static const KRWTargetProfile kProfiles[] = {
         .build = "24B119",
         // Capabilities follow the runtime-validated iPhone15,3 / 24B156
         // configuration (same templates and zeroMapCount); NoTargetZero
-        // stays off.
+        // stays off.  The 24B119 device run reported capabilities=0xbff and
+        // used the h12_zero_max transient-zero exact write route.
         .capabilities = KRWCapabilityBootKCRead |
             KRWCapabilityBootKCWrite |
             KRWCapabilityUnalignedBufferIO |

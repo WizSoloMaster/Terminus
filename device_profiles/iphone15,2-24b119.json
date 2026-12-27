@@ -49,10 +49,19 @@
     "Derived independently from the 24B119 kernelcache with both tools/target_profile.py and OffsetFinder2 (PR #6 branch); every address, the AppleH11ANEInterface geometry (read sink 235/236, write sink 91/92, post-object link 0, hwx_cpu_subtype 6, bulk-read slots) and the template hashes are identical to the 24B156 row. The two filesets differ in 1826 bytes (version/build strings) and their AppleH11ANEInterface __TEXT_EXEC is byte identical.",
     "Capability mask follows the runtime-validated iPhone15,3 / 24B156 configuration (0xbff; TransientZeroWrite set, NoTargetZero off) because the template plan and zeroMapCount are identical; OffsetFinder2's static derivation would set NoTargetZero instead, which is untested for subtype 6.",
     "hwx_cpu_subtype 6: initializeANESoCConfig maps the DeviceTree ane-type 144 (0x90) to field +0x90 = 6 (arch string h15); subtype 6 has no native HWX carrier, so the generic subtype-7 carriers are retargeted to 6.",
-    "Status: offsets derived and cross-checked, not yet validated on an iPhone15,2 / 24B119. A sideloaded run reported unsupported exact target until this row was added."
+    "Runtime validation 2026-12-27 on an iPhone15,2 / iOS 27.2 (24B119): templates verified at hwx_subtype=6, KASLR slide 0x3985c000 from the bundled kernelcache, capabilities=0xbff, kread (0xfffffff043a04400 -> 0xd503201f14000a49), unaligned cross-qword 0xd write at 0xfffffff044613813 with neighbors preserved and exact restore, and the full clean read/write checks all PASS; KRW PROOF PASS total_ms=62270."
   ],
-  "runtime_validated": false,
+  "runtime_validated": true,
+  "runtime_validation": {
+    "date": "2026-12-27",
+    "deinit": "not exercised in this run (log ends at KRW_API PROBE PASS)",
+    "device": "iPhone15,2 / 24B119",
+    "init": "KRW_API INIT ready capabilities=0xbff elapsed_ms=3768",
+    "kaslr": "slide 0x3985c000, kernel base 0xfffffff040868000 (LZFSE disclosure 3386 ms, 67 votes to 13); bundled kernelcache.iphone15,2-24B119 used",
+    "kread_oracle": "0xfffffff043a04400 -> 0xd503201f14000a49",
+    "proof": "KRW PROOF PASS total_ms=62270; KWRITE 0xfffffff044613813 size=0xd unaligned=1 cross_qword=1 neighbors=preserved restore=exact"
+  },
   "schema": 1,
-  "status": "offsets-verified",
-  "templates_validated": false
+  "status": "runtime-validated",
+  "templates_validated": true
 }
