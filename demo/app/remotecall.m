@@ -467,9 +467,15 @@ int frankiesl0p_rc_oracletest(void)
 // ---------------------------------------------------------------------------
 
 #define RC_OFF_THREAD_STATE_PTR RC_TARGET_THREAD_STATE_PTR   // struct thread -> arm_saved_state64
+#if defined(RC_TARGET_24B119)
+#define RC_OFF_STATE_PC         0x108
+#define RC_OFF_STATE_LR         0xf8
+#define RC_OFF_STATE_SP         0x100
+#else
 #define RC_OFF_STATE_PC         0x100
 #define RC_OFF_STATE_LR         0xf0
 #define RC_OFF_STATE_SP         0xf8
+#endif
 
 static uint64_t rc_unpac_ptr(uint64_t v)
 {
@@ -623,10 +629,10 @@ int frankiesl0p_rc_statetest(void)
 #define RC_TRO_TASK             0x28
 #define RC_TRO_EXC_ACTIONS      0x30
 #define RC_THREAD_SAVED_STATE   0x110
-#define RC_STATE_PC             0x100
-#define RC_STATE_LR             0xf0
-#define RC_STATE_SP             0xf8
-#define RC_STATE_FLAGS          0x10c
+#define RC_STATE_PC             0x108
+#define RC_STATE_LR             0xf8
+#define RC_STATE_SP             0x100
+#define RC_STATE_FLAGS          0x110
 #define RC_THREAD_AST           0x42c
 #define RC_CPU_DATA_P           0x1b8
 #define RC_CPU_ACTIVE_THREAD    0x30
