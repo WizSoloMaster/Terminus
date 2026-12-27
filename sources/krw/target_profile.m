@@ -443,6 +443,78 @@ static const KRWTargetProfile kProfiles[] = {
         .zeroMapCount = 1,
     },
     {
+        // iPhone 14 Pro (d73ap), A16, on 27.2 24B119.  Derived profile,
+        // not yet validated on an iPhone15,2; see
+        // device_profiles/iphone15,2-24b119.json.  Kernel addresses come
+        // from the exact 24B119 kernelcache (KernelManagement_host-514.40.8;
+        // decoded fileset sha256
+        // 9e9fad8e13b5a4ba4c0628372e983e372155a33f4cf7ca9ac258c459c9e3beab).
+        // The A16 kernel layout and AppleH11ANEInterface code are byte
+        // identical to the 24B156 build, so the values match the 24B156 row;
+        // they were re-derived from the 24B119 kernelcache with
+        // tools/target_profile.py and OffsetFinder2.
+        .identifier = "iphone15,2-24B119",
+        .machine = "iPhone15,2",
+        .build = "24B119",
+        // Capabilities follow the runtime-validated iPhone15,3 / 24B156
+        // configuration (same templates and zeroMapCount); NoTargetZero
+        // stays off.
+        .capabilities = KRWCapabilityBootKCRead |
+            KRWCapabilityBootKCWrite |
+            KRWCapabilityUnalignedBufferIO |
+            KRWCapabilityExactRelayRestore |
+            KRWCapabilityTransientZeroWrite |
+            KRWCapabilityArbitraryMappedRead |
+            KRWCapabilityArbitraryMappedWrite |
+            KRWCapabilityCrossQwordIO |
+            KRWCapabilityCrossPageIO |
+            KRWCapabilityNeighborPreserving |
+            KRWCapabilityPersistentLifecycle,
+        .staticKernelBase = 0xfffffff00700c000ULL,
+        .imageSize = 0x3ee4000ULL,
+        .traceRingBase = 0xfffffff00aeaebe0ULL,
+        .traceRingCounter = 0xfffffff00aec6be0ULL,
+        .scratchBase = 0xfffffff00adb5000ULL,
+        .scratchSize = 0x3000ULL,
+        .textExecBase = 0xfffffff00a1a8000ULL,
+        .textExecProbeSize = 0x100000ULL,
+        .hostVMInfo64ControlBase = 0xfffffff00ace80f0ULL,
+        .hostVMInfo64DataBase = 0xfffffff00ad75650ULL,
+        .hostVMInfo64Size = 0x1a0,
+        .bulkReadControlBase = 0xfffffff00ace81e0ULL,
+        .bulkReadDataBase = 0xfffffff00ad758ecULL,
+        .bulkReadFlavor = 3,
+        .bulkReadCount = 4,
+        .bulkReadAckControlBase = 0xfffffff00ace8118ULL,
+        .bulkReadAckDataBase = 0xfffffff00ad757f0ULL,
+        .bulkReadAckFlavor = 5,
+        .bulkReadAckCount = 12,
+        .readPostObjectLinkOffset = 0,
+        .readSinkLowPlane = 235,
+        .readSinkHighPlane = 236,
+        .hwxCPUSubtype = 6,
+        .readTemplate = "read_template",
+        .readTemplateSize = 65536,
+        .readTemplateSHA256 =
+            "40105d616b233d7cc629b5ab58f213d419ae00c2840d3d5771ce337b08cb1e24",
+        .writeTemplate = "write_max_template",
+        .writeTemplateSize = 81920,
+        .writeTemplateSHA256 =
+            "e42142a4703dc6f575eda8ce3b3044a77a4b35b51b22a731455c3585d188e280",
+        .writeLowPlane = 91,
+        .writeHighPlane = 92,
+        .exactBindVectorOffset = 0x160,
+        .exactWriteTemplate = "write_exact6_template",
+        .exactWriteTemplateSize = 81920,
+        .exactWriteTemplateSHA256 =
+            "8c176a4379c7c7ad30558ba5452c3f1f573f7b3bb430ddff48ae14a08cc8b636",
+        .zeroTemplate = "zero_template",
+        .zeroTemplateSize = 65536,
+        .zeroTemplateSHA256 =
+            "2b75edc7f48c90260ede274c2934d835d4e3f9b918fd11e82a9aca9c5af44d63",
+        .zeroMapCount = 1,
+    },
+    {
         // A20 Pro (iPhone19,2) on 27.0.1.  Every kernel address below comes
         // from the exact 24A446 arm64e.x1 release kernelcache.  The H16 ANE
         // parser's complete caller chain retains the H18 carrier geometry:
