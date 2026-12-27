@@ -239,15 +239,23 @@ int frankiesl0p_rc_exctest(void)
 #define RC_TARGET_THREAD_STATE_PTR 0x108
 #endif
 
+static BOOL rc_node_ptr_ok(uint64_t v)
+{
+    if (!v || (v >> 48) != 0xffff) return NO;
+    uint64_t top = v >> 32;
+    return top >= 0xffffffc0 && top <= 0xfffffff0;
+}
+
 static int rc_task_thread_list(uint64_t task, uint64_t *out, int max)
 {
+    if (!rc_node_ptr_ok(task)) return 0;
     uint64_t headAddr = task + 0x50;
     uint64_t cur = kread64(headAddr);
     int count = 0;
     for (int i = 0; i < max + 16 && cur && cur != headAddr; i++) {
-        if ((cur >> 48) != 0xffff) break;
+        if (!rc_node_ptr_ok(cur)) break;
         uint64_t tro = kread64(cur + RC_TARGET_THREAD_T_TRO);
-        if (tro && (kread64(tro) == cur)) {
+        if (rc_node_ptr_ok(tro) && (kread64(tro) == cur)) {
             if (count < max) out[count++] = cur;
         }
         cur = kread64(cur + RC_TARGET_THREAD_CHAIN);
