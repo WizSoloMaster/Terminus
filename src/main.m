@@ -627,10 +627,11 @@ static NSString *SystemValue(const char *name)
             emit([NSString stringWithFormat:
                 @"kernproc slot @%#llx -> %#llx (pid=%u)",
                 kernSlot, kernproc, haveKpid ? kpid : 0xffffffffu]);
-            int maxProcs = bulk ? 24 : 6;
+            int maxProcs = bulk ? 4096 : 6;
             uint64_t cur = kernproc;
             int count = 0;
             BOOL foundSelf = NO;
+            int displayed = 0;
             for (int i = 0; i < maxProcs; i++) {
                 uint64_t prev = 0;
                 if (!KRead64(cur + kProcListPrev, &prev) ||
@@ -643,17 +644,23 @@ static NSString *SystemValue(const char *name)
                 uint32_t pid = 0;
                 if (!KRead32(prev + kProcPid, &pid)) break;
                 if (pid == 0 || pid > 200000) break;
-                if (pid == mypid) { foundSelf = YES; ownProc = prev; }
-                uint64_t proRo = 0, procTask = 0;
-                if (KRead64(prev + kProcProcRo, &proRo) && IsKernelPointer(proRo)) {
-                    KRead64(proRo + kProcRoTask, &procTask);
+                BOOL isSelf = (pid == mypid);
+                if (isSelf) { foundSelf = YES; ownProc = prev; }
+                if (displayed < 24 || isSelf) {
+                    uint64_t proRo = 0, procTask = 0;
+                    if (KRead64(prev + kProcProcRo, &proRo) &&
+                        IsKernelPointer(proRo)) {
+                        KRead64(proRo + kProcRoTask, &procTask);
+                    }
+                    emit([NSString stringWithFormat:
+                        @"allproc[%d] proc=%#llx pid=%u proc_ro=%#llx task=%#llx%@",
+                        count, prev, pid, proRo, procTask,
+                        isSelf ? @"  <-- this app" : @""]);
+                    displayed++;
                 }
-                emit([NSString stringWithFormat:
-                    @"allproc[%d] proc=%#llx pid=%u proc_ro=%#llx task=%#llx%@",
-                    count, prev, pid, proRo, procTask,
-                    pid == mypid ? @"  <-- this app" : @""]);
                 count++;
                 cur = prev;
+                if (isSelf) break;
             }
             emit([NSString stringWithFormat:
                 @"walked %d processes; own pid %u %@", count, mypid,
