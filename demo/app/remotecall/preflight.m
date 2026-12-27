@@ -246,31 +246,57 @@ BOOL krw_remotecall_preflight(KRWRemoteCallObjects *objects,
     uint64_t headAddress = 0;
     if (o->allproc) {
         headAddress = o->allproc + info.kernelSlide;
+        if (!RCFindProcAtHead(o, headAddress, getpid(), &result.selfProc,
+                              error, logger)) return NO;
     } else {
-        if (!RCRead64(kernproc + o->proc_list_prev, &raw, error,
-                      @"kernproc.p_list.le_prev")) return NO;
-        uint64_t launchd = RCCanonicalize39(raw);
-        uint32_t launchdPID = 0;
-        if (!RCIsKernelPointer(launchd) ||
-            !RCRead32(launchd + o->proc_pid, &launchdPID, error,
-                      @"launchd.p_pid")) return NO;
-        if (launchdPID != 1) {
-            return RCFail(error, 25, [NSString stringWithFormat:
-                @"kernproc predecessor was PID %u, not launchd", launchdPID]);
+        /* 24B119 has no static allproc in the offsets table.  launchd is NOT
+         * the list head; its le_prev is just the previous proc.  Walk the
+         * le_prev chain backwards from kernproc, validating each candidate
+         * (prev->le_next == cur) and its PID; the chain ends at the proc whose
+         * le_prev is &allproc.lh_first (whose +0x60 is not a PID). */
+        uint32_t kpPid = 0;
+        if (!RCRead32(kernproc + o->proc_pid, &kpPid, error, @"kernproc.pid"))
+            return NO;
+        if (kpPid != 0) return RCFail(error, 27, @"kernproc pid was not 0");
+        uint64_t cur = kernproc;
+        BOOL found = NO;
+        uint64_t steps = 0;
+        if ((uint32_t)getpid() == kpPid) {
+            result.selfProc = kernproc;
+            found = YES;
         }
-        if (!RCRead64(launchd + o->proc_list_prev, &raw, error,
-                      @"launchd.p_list.le_prev")) return NO;
-        headAddress = RCCanonicalize39(raw);
-        if (!RCIsKernelPointer(headAddress)) {
-            return RCFail(error, 26, @"invalid allproc head address");
+        while (!found && steps < 4096) {
+            uint64_t prev = 0, leNext = 0;
+            if (!RCRead64(cur + o->proc_list_prev, &prev, error,
+                          @"proc.p_list.le_prev")) return NO;
+            prev = RCCanonicalize39(prev);
+            if (!RCIsKernelPointer(prev)) break;
+            if (!RCRead64(prev + o->proc_list_next, &leNext, error,
+                          @"prev.p_list.le_next")) {
+                *error = nil;
+                break;
+            }
+            if (RCCanonicalize39(leNext) != cur) break;
+            uint32_t pid = 0;
+            if (!RCRead32(prev + o->proc_pid, &pid, error, @"prev.p_pid")) {
+                *error = nil;
+                break;
+            }
+            if (pid == (uint32_t)getpid()) {
+                result.selfProc = prev;
+                found = YES;
+                break;
+            }
+            if (pid == 0 || pid > 200000) break; /* allproc head, not a proc */
+            cur = prev;
+            steps++;
         }
-        RCLog(logger,
-              @"RC allproc derived head=0x%016llx from launchd=0x%016llx",
-              headAddress, launchd);
+        RCLog(logger, @"RC PROC backwalk steps=%llu found=%@ self_proc=0x%016llx",
+              steps, found ? @"yes" : @"no", result.selfProc);
+        if (!found) {
+            return RCFail(error, 28, @"self proc not found walking back from kernproc");
+        }
     }
-
-    if (!RCFindProcAtHead(o, headAddress, getpid(), &result.selfProc,
-                          error, logger)) return NO;
     if (!RCTaskForProc(o, result.selfProc, &result.selfProcRO,
                        &result.selfTask, error)) return NO;
 
