@@ -135,12 +135,35 @@ uint64_t proc_task(uint64_t proc)
 // Our own proc is near the HEAD of allproc (LIST_INSERT_HEAD), so this walk is
 // short.  A single 8-byte-aligned read covers p_list.le_next (0x0) and p_pid
 // (0x60); retries absorb transient carrier failures.
+static BOOL RCReadChecked64(uint64_t va, uint64_t *out)
+{
+    uint64_t v = 0;
+    if (krw_kreadbuf(va, &v, 8) != 0) return NO;
+    *out = v;
+    return YES;
+}
+
+static BOOL RCReadChecked32(uint64_t va, uint32_t *out)
+{
+    uint32_t v = 0;
+    if (krw_kreadbuf(va, &v, 4) != 0) return NO;
+    *out = v;
+    return YES;
+}
+
+static uint64_t RCCanon(uint64_t v)
+{
+    return (v & RC_KPTR_MASK) | RC_KPTR_HIGH;
+}
+
 uint64_t rc_kernproc(void)
 {
 #if defined(RC_TARGET_24B119)
+    uint64_t raw = 0;
     uint64_t slot = RC_KERNPROC_SLOT_24B119 +
         gSystemInfo.kernelConstant.slide;
-    uint64_t p = kread_ptr(slot);
+    if (!RCReadChecked64(slot, &raw)) return 0;
+    uint64_t p = RCCanon(raw);
     return RCKernelPtr(p) ? p : 0;
 #else
     return 0;
@@ -153,23 +176,31 @@ uint64_t proc_self(void)
     if (cached) return cached;
     uint32_t want = (uint32_t)getpid();
 #if defined(RC_TARGET_24B119)
-    // No static allproc for 24B119.  Walk kernproc's le_prev chain backwards;
-    // self was ~130-210 procs from kernproc in live runs.  A prev is a proc
-    // only when prev->le_next == cur and its pid is sane.
-    uint64_t cur119 = rc_kernproc();
-    if (cur119) {
-        for (int i = 0; i < 4096; i++) {
-            uint64_t prev = kread_ptr(cur119 + 8);
-            if (!RCKernelPtr(prev)) break;
-            if (kread64(prev) != cur119) break;
-            uint32_t pid = kread32(prev + 0x60);
-            if (pid == want) {
-                cached = prev;
-                return cached;
-            }
-            if (pid == 0 || pid > 200000) break;
-            cur119 = prev;
+    // No static allproc for 24B119.  Walk kernproc's le_prev chain backwards
+    // exactly like the read-only preflight: every read is status-checked and
+    // every pointer canonicalized before dereference.  Unchecked reads returned
+    // garbage bytes on a transient KRW failure and dereferencing that pointer
+    // took the kernel down inside this walk.
+    uint64_t kp = rc_kernproc();
+    if (!kp) return 0;
+    uint32_t kpPid = 0;
+    if (!RCReadChecked32(kp + 0x60, &kpPid) || kpPid != 0) return 0;
+    uint64_t cur119 = kp;
+    for (int i = 0; i < 4096; i++) {
+        uint64_t prevRaw = 0, nextRaw = 0;
+        if (!RCReadChecked64(cur119 + 8, &prevRaw)) return 0;
+        uint64_t prev = RCCanon(prevRaw);
+        if (!RCKernelPtr(prev)) return 0;
+        if (!RCReadChecked64(prev, &nextRaw)) return 0;
+        if (RCCanon(nextRaw) != cur119) return 0;
+        uint32_t pid = 0;
+        if (!RCReadChecked32(prev + 0x60, &pid)) return 0;
+        if (pid == want) {
+            cached = prev;
+            return cached;
         }
+        if (pid == 0 || pid > 200000) return 0;
+        cur119 = prev;
     }
     return 0;
 #endif
