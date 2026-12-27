@@ -6,6 +6,8 @@
 extern int frankiesl0p_rc_exctest(void);
 extern int frankiesl0p_rc_statetest(void);
 extern int frankiesl0p_rc_insttest(void);
+extern int frankiesl0p_rc_sbtest(void);
+extern int rc_run(void (^progress)(NSInteger stage));
 
 #import <UIKit/UIKit.h>
 #import <sys/sysctl.h>
@@ -266,6 +268,8 @@ static NSString *SystemValue(const char *name)
 @property(nonatomic) UIButton *preflightButton;
 @property(nonatomic) UIButton *rcSelfTestButton;
 @property(nonatomic) UIButton *rcInstButton;
+@property(nonatomic) UIButton *rcSbButton;
+@property(nonatomic) UIButton *rcDemoButton;
 @property(nonatomic) UIButton *runButton;
 @property(nonatomic) NSMutableArray<NSString *> *pendingLogs;
 @property(nonatomic) BOOL logFlushPending;
@@ -381,6 +385,26 @@ static NSString *SystemValue(const char *name)
     [self.rcInstButton addTarget:self action:@selector(runRemoteCallInstTest)
                 forControlEvents:UIControlEventTouchUpInside];
 
+    self.rcSbButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.rcSbButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.rcSbButton.backgroundColor = [UIColor colorWithRed:0.30 green:0.15 blue:0.45 alpha:1.0];
+    self.rcSbButton.tintColor = UIColor.whiteColor;
+    self.rcSbButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
+                                                                  weight:UIFontWeightSemibold];
+    [self.rcSbButton setTitle:@"RC SBTEST (SPRINGBOARD)" forState:UIControlStateNormal];
+    [self.rcSbButton addTarget:self action:@selector(runRemoteCallSbTest)
+              forControlEvents:UIControlEventTouchUpInside];
+
+    self.rcDemoButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.rcDemoButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.rcDemoButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.35 blue:0.35 alpha:1.0];
+    self.rcDemoButton.tintColor = UIColor.whiteColor;
+    self.rcDemoButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
+                                                                    weight:UIFontWeightSemibold];
+    [self.rcDemoButton setTitle:@"RC DEMO (SB OVERLAY)" forState:UIControlStateNormal];
+    [self.rcDemoButton addTarget:self action:@selector(runRemoteCallDemo)
+                forControlEvents:UIControlEventTouchUpInside];
+
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.runButton.backgroundColor = UIColor.whiteColor;
@@ -398,6 +422,8 @@ static NSString *SystemValue(const char *name)
     [self.view addSubview:self.preflightButton];
     [self.view addSubview:self.rcSelfTestButton];
     [self.view addSubview:self.rcInstButton];
+    [self.view addSubview:self.rcSbButton];
+    [self.view addSubview:self.rcDemoButton];
     [self.view addSubview:self.runButton];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -436,8 +462,18 @@ static NSString *SystemValue(const char *name)
         [self.rcInstButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.rcInstButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.rcInstButton.heightAnchor constraintEqualToConstant:44],
-        [self.rcInstButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
-                                                        constant:-8],
+        [self.rcInstButton.bottomAnchor constraintEqualToAnchor:self.rcSbButton.topAnchor
+                                                       constant:-8],
+        [self.rcSbButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.rcSbButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.rcSbButton.heightAnchor constraintEqualToConstant:44],
+        [self.rcSbButton.bottomAnchor constraintEqualToAnchor:self.rcDemoButton.topAnchor
+                                                     constant:-8],
+        [self.rcDemoButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.rcDemoButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.rcDemoButton.heightAnchor constraintEqualToConstant:44],
+        [self.rcDemoButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+                                                       constant:-8],
         [self.runButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.runButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.runButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
@@ -574,6 +610,8 @@ static NSString *SystemValue(const char *name)
         self.preflightButton.enabled = YES;
         self.rcSelfTestButton.enabled = YES;
         self.rcInstButton.enabled = YES;
+        self.rcSbButton.enabled = YES;
+        self.rcDemoButton.enabled = YES;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
                          forState:UIControlStateNormal];
     });
@@ -588,6 +626,8 @@ static NSString *SystemValue(const char *name)
         self.preflightButton.enabled = enabled;
         self.rcSelfTestButton.enabled = enabled;
         self.rcInstButton.enabled = enabled;
+        self.rcSbButton.enabled = enabled;
+        self.rcDemoButton.enabled = enabled;
     });
 }
 
@@ -624,6 +664,8 @@ static NSString *SystemValue(const char *name)
         self.preflightButton.enabled = YES;
         self.rcSelfTestButton.enabled = YES;
         self.rcInstButton.enabled = YES;
+        self.rcSbButton.enabled = YES;
+        self.rcDemoButton.enabled = YES;
         [self.runButton setTitle:@"RUN TESTS" forState:UIControlStateNormal];
     });
 }
@@ -1095,6 +1137,111 @@ static NSString *SystemValue(const char *name)
                                             : @"bulk read session: close FAILED");
         }
         emit(r == 0 ? @"insttest PASS" : @"insttest FAILED");
+        done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
+    });
+}
+
+- (void)runRemoteCallSbTest
+{
+    if (self.running) return;
+    self.running = YES;
+    [self setAllButtonsEnabled:NO];
+    self.output.text = self.headerText;
+    [self resetLogFile];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *report = [NSMutableArray array];
+        void (^emit)(NSString *) = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        void (^done)(int) = ^(int status) {
+            [self writeReportFile:report name:@"remote-call-sbtest.txt"];
+            [self finishExternal:@"RC SBTEST" status:status];
+        };
+        krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
+        emit(@"== RC SBTEST (SPRINGBOARD) ==");
+        int status = [self ensureReadyWithLogger:logger];
+        if (status != KRWStatusOK) {
+            emit([NSString stringWithFormat:@"init failed: %@",
+                  krw_last_error() ?: @"unknown"]);
+            done(status);
+            return;
+        }
+        KRWInfo info = krw_info();
+        rc_compat_init(info.kernelSlide);
+
+        BOOL bulk = (krw_kread_bulk_session_begin() == KRWStatusOK);
+        emit(bulk ? @"read mode: acknowledged bulk cache"
+                  : @"read mode: sealed single reads (slow)");
+        RCResetLog();
+        RCLogLine(@"== RC SBTEST begin ==");
+        RCLogLine(@"[main] calling sbtest");
+        int r = frankiesl0p_rc_sbtest();
+        emit([NSString stringWithFormat:@"sbtest: %@ (%d)",
+              r == 0 ? @"PASS" : @"FAIL", r]);
+        RCLogLine([NSString stringWithFormat:@"[summary] sbtest=%d", r]);
+        if (bulk) {
+            int closeStatus = krw_kread_bulk_session_end();
+            emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
+                                            : @"bulk read session: close FAILED");
+        }
+        emit(r == 0 ? @"sbtest PASS" : @"sbtest FAILED");
+        done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
+    });
+}
+
+- (void)runRemoteCallDemo
+{
+    if (self.running) return;
+    self.running = YES;
+    [self setAllButtonsEnabled:NO];
+    self.output.text = self.headerText;
+    [self resetLogFile];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *report = [NSMutableArray array];
+        void (^emit)(NSString *) = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        void (^done)(int) = ^(int status) {
+            [self writeReportFile:report name:@"remote-call-demo.txt"];
+            [self finishExternal:@"RC DEMO" status:status];
+        };
+        krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
+        emit(@"== RC DEMO (SPRINGBOARD OVERLAY) ==");
+        int status = [self ensureReadyWithLogger:logger];
+        if (status != KRWStatusOK) {
+            emit([NSString stringWithFormat:@"init failed: %@",
+                  krw_last_error() ?: @"unknown"]);
+            done(status);
+            return;
+        }
+        KRWInfo info = krw_info();
+        rc_compat_init(info.kernelSlide);
+
+        BOOL bulk = (krw_kread_bulk_session_begin() == KRWStatusOK);
+        emit(bulk ? @"read mode: acknowledged bulk cache"
+                  : @"read mode: sealed single reads (slow)");
+        RCResetLog();
+        RCLogLine(@"== RC DEMO begin ==");
+        RCLogLine(@"[main] calling rc_run");
+        int r = rc_run(^(NSInteger stage) {
+            RCLogLine([NSString stringWithFormat:@"[main] demo stage %ld",
+                       (long)stage]);
+        });
+        emit([NSString stringWithFormat:@"demo: %@ (%d)",
+              r == 0 ? @"PASS" : @"FAIL", r]);
+        RCLogLine([NSString stringWithFormat:@"[summary] demo=%d", r]);
+        if (bulk) {
+            int closeStatus = krw_kread_bulk_session_end();
+            emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
+                                            : @"bulk read session: close FAILED");
+        }
+        emit(r == 0 ? @"demo PASS" : @"demo FAILED");
         done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }
