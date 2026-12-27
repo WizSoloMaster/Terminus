@@ -71,6 +71,11 @@ fi
 if [[ -f "$ROOT/src/assets.xcassets/appicon.appiconset/terminus-1024.png" ]]; then
   cp "$ROOT/src/assets.xcassets/appicon.appiconset/terminus-1024.png" "$APP/AppIcon60x60@3x.png"
 fi
+# Demo artwork: the RemoteCall overlay loads revealer_squircle.png from the
+# app bundle (rc_run -> pathForResource:@"revealer_squircle" ofType:@"png").
+if [[ -f "$ROOT/demo/app/revealer_squircle.png" ]]; then
+  cp "$ROOT/demo/app/revealer_squircle.png" "$APP/revealer_squircle.png"
+fi
 (
   cd "$OUT"
   rm -f Terminus-unsigned.ipa
