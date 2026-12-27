@@ -35,6 +35,19 @@ KSLideStatus kslide_resolve(const char *kernelcachePath,
 
 const char *kslide_last_reason(void);
 
+typedef void (*KSLideKextCallback)(void *context, const char *entryID,
+                                   uint64_t vmaddr, uint64_t fileoff,
+                                   const char *uuid);
+
+// List every LC_FILESET_ENTRY of the bundled (possibly IM4P/LZFSE) fileset
+// kernelcache: bundle-compatible entry id, static vmaddr, file offset and the
+// entry's own LC_UUID. Entries are emitted in load-command order. Returns the
+// number of entries, or a negative value on failure. The kernelcache mapping
+// is released before returning.
+int kslide_enumerate_kexts(const char *kernelcachePath, void *context,
+                           KSLideKextCallback callback,
+                           uint64_t *kernelEntryVmaddr);
+
 #ifdef __cplusplus
 }
 #endif

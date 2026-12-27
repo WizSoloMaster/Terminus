@@ -990,3 +990,75 @@ const char *kslide_last_reason(void)
 	return g_reason;
 }
 
+int kslide_enumerate_kexts(const char *kernelcachePath, void *context,
+                           KSLideKextCallback callback,
+                           uint64_t *kernelEntryVmaddr)
+{
+	if (!kernelcachePath || !*kernelcachePath || !callback)
+		return -1;
+	if (kc_try(kernelcachePath) != 0)
+		return -2;
+	const struct mach_header_64 *mh = (const void *)kc;
+	const unsigned char *p = kc + sizeof *mh;
+	const unsigned char *commands_end = p + mh->sizeofcmds;
+	int count = 0;
+	uint64_t kern = 0;
+	for (uint32_t i = 0; i < mh->ncmds; i++) {
+		if ((size_t)(commands_end - p) < sizeof(struct load_command))
+			break;
+		const struct load_command *lc = (const void *)p;
+		if (lc->cmdsize < sizeof *lc ||
+		    lc->cmdsize > (size_t)(commands_end - p))
+			break;
+		if (lc->cmd == 0x80000035u && lc->cmdsize >= 32) {
+			uint64_t vmaddr, fileoff;
+			uint32_t eidoff;
+			memcpy(&vmaddr, p + 8, 8);
+			memcpy(&fileoff, p + 16, 8);
+			memcpy(&eidoff, p + 24, 4);
+			if (eidoff < lc->cmdsize &&
+			    memchr(p + eidoff, '\0', lc->cmdsize - eidoff)) {
+				const char *eid = (const char *)p + eidoff;
+				if (!strcmp(eid, "com.apple.kernel"))
+					kern = vmaddr;
+				char uuid[40] = "";
+				if (fileoff <= kc_len - sizeof(struct mach_header_64)) {
+					const struct mach_header_64 *em =
+						(const void *)(kc + fileoff);
+					if (em->magic == MH_MAGIC_64 &&
+					    em->sizeofcmds <= kc_len - (size_t)fileoff - sizeof *em) {
+						const unsigned char *q =
+							(const unsigned char *)em + sizeof *em;
+						const unsigned char *qe = q + em->sizeofcmds;
+						for (uint32_t j = 0; j < em->ncmds; j++) {
+							if ((size_t)(qe - q) < sizeof(struct load_command))
+								break;
+							const struct load_command *el = (const void *)q;
+							if (el->cmdsize < sizeof *el ||
+							    el->cmdsize > (size_t)(qe - q))
+								break;
+							if (el->cmd == LC_UUID && el->cmdsize >= 24) {
+								const unsigned char *u = q + 8;
+								snprintf(uuid, sizeof uuid,
+								         "%02X%02X%02X%02X-%02X%02X-%02X%02X-"
+								         "%02X%02X-%02X%02X%02X%02X%02X%02X",
+								         u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7],
+								         u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+								break;
+							}
+							q += el->cmdsize;
+						}
+					}
+				}
+				callback(context, eid, vmaddr, fileoff, uuid);
+				count++;
+			}
+		}
+		p += lc->cmdsize;
+	}
+	if (kernelEntryVmaddr)
+		*kernelEntryVmaddr = kern;
+	kc_release();
+	return count;
+}
+

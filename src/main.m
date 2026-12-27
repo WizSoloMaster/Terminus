@@ -1,4 +1,5 @@
 #import "krw.h"
+#import "kaslr_slide.h"
 
 #import <UIKit/UIKit.h>
 #import <sys/sysctl.h>
@@ -49,7 +50,88 @@ static BOOL KRead64(uint64_t address, uint64_t *value)
 
 static BOOL KRead32(uint64_t address, uint32_t *value)
 {
-    return KReadAt(address, value, sizeof(*value));
+    return KReadAt(address, value, sizeof(*value)) == KRWStatusOK;
+}
+
+// Read a span in bounded chunks so one unmapped tail does not fail a whole
+// object read.
+static BOOL KReadSpan(uint64_t address, uint8_t *output, size_t size)
+{
+    size_t got = 0;
+    while (got < size) {
+        size_t chunk = size - got;
+        if (chunk > 0x400) chunk = 0x400;
+        if (!KReadAt(address + got, output + got, chunk)) return NO;
+        got += chunk;
+    }
+    return YES;
+}
+
+static size_t KReadObjectPartial(uint64_t address, uint8_t *output, size_t max)
+{
+    size_t got = 0;
+    while (got < max) {
+        size_t chunk = max - got;
+        if (chunk > 0x40) chunk = 0x40;
+        if (!KReadAt(address + got, output + got, chunk)) break;
+        got += chunk;
+    }
+    return got;
+}
+
+// Validate a doubly-linked queue head (next at +0, prev at +8): every node's
+// prev must walk back to the head, the chain must be acyclic, and head.prev
+// must be the last node. Returns the node count, or -1 when it does not hold.
+static int KQueueCount(uint64_t head, uint64_t *firstNode)
+{
+    uint64_t next = 0, prev = 0;
+    if (!KRead64(head, &next) || !KRead64(head + 8, &prev)) return -1;
+    if (!IsKernelPointer(next) || !IsKernelPointer(prev)) return -1;
+    if (next == head || prev == head) return -1;
+    uint64_t chk = 0;
+    if (!KRead64(next + 8, &chk) || chk != head) return -1;
+    if (!KRead64(prev, &chk) || chk != head) return -1;
+    int n = 0;
+    uint64_t cur = next;
+    uint64_t previous = head;
+    while (n < 2048) {
+        if (!IsKernelPointer(cur) || cur == head) return -1;
+        uint64_t nx = 0, pv = 0;
+        if (!KRead64(cur, &nx) || !KRead64(cur + 8, &pv)) return -1;
+        if (pv != previous) return -1;
+        if (!IsKernelPointer(nx)) return -1;
+        n++;
+        previous = cur;
+        if (nx == head) break;
+        cur = nx;
+    }
+    if (n == 0 || previous == head || prev != previous) return -1;
+    if (firstNode) *firstNode = next;
+    return n;
+}
+
+static void CollectKextEntry(void *context, const char *entryID,
+                             uint64_t vmaddr, uint64_t fileoff,
+                             const char *uuid)
+{
+    NSMutableArray *rows = (__bridge NSMutableArray *)context;
+    [rows addObject:@[
+        [NSString stringWithUTF8String:entryID] ?: @"?",
+        @(vmaddr), @(fileoff),
+        [NSString stringWithUTF8String:uuid] ?: @""
+    ]];
+}
+
+static NSString *BundledKernelcachePath(void)
+{
+    NSString *res = [[NSBundle mainBundle] resourcePath];
+    for (NSString *name in [[NSFileManager defaultManager]
+                               contentsOfDirectoryAtPath:res error:nil]) {
+        if ([name hasPrefix:@"kernelcache."]) {
+            return [res stringByAppendingPathComponent:name];
+        }
+    }
+    return nil;
 }
 
 static BOOL ParseHexAddress(NSString *text, uint64_t *value)
@@ -537,6 +619,7 @@ static NSString *SystemValue(const char *name)
         // 3) kernproc and the allproc process list
         uint64_t kernSlot = kStaticKernprocSlot + slide;
         uint64_t kernproc = 0;
+        uint64_t ownProc = 0;
         uint32_t mypid = (uint32_t)getpid();
         if (KRead64(kernSlot, &kernproc) && IsKernelPointer(kernproc)) {
             uint32_t kpid = 0;
@@ -560,10 +643,15 @@ static NSString *SystemValue(const char *name)
                 uint32_t pid = 0;
                 if (!KRead32(prev + kProcPid, &pid)) break;
                 if (pid == 0 || pid > 200000) break;
-                if (pid == mypid) foundSelf = YES;
+                if (pid == mypid) { foundSelf = YES; ownProc = prev; }
+                uint64_t proRo = 0, procTask = 0;
+                if (KRead64(prev + kProcProcRo, &proRo) && IsKernelPointer(proRo)) {
+                    KRead64(proRo + kProcRoTask, &procTask);
+                }
                 emit([NSString stringWithFormat:
-                    @"allproc[%d] proc=%#llx pid=%u%@",
-                    count, prev, pid, pid == mypid ? @"  <-- this app" : @""]);
+                    @"allproc[%d] proc=%#llx pid=%u proc_ro=%#llx task=%#llx%@",
+                    count, prev, pid, proRo, procTask,
+                    pid == mypid ? @"  <-- this app" : @""]);
                 count++;
                 cur = prev;
             }
@@ -575,7 +663,237 @@ static NSString *SystemValue(const char *name)
                 @"kernproc slot read FAILED @%#llx", kernSlot]);
         }
 
-        // 4) live code checks at known entry points
+        // 4) tasks / threads: own task, its queues and thread_ro links
+        uint64_t ownProcRo = 0, ownTask = 0, ownCred = 0;
+        uint32_t myuid = (uint32_t)getuid();
+        uint32_t myeuid = (uint32_t)geteuid();
+        emit(@"tasks / threads:");
+        if (ownProc && KRead64(ownProc + kProcProcRo, &ownProcRo) &&
+            IsKernelPointer(ownProcRo)) {
+            KRead64(ownProcRo + kProcRoTask, &ownTask);
+            uint8_t roData[0x80] = {0};
+            if (KReadAt(ownProcRo, roData, sizeof(roData))) {
+                for (int off = 0x18; off + 8 <= 0x80; off += 8) {
+                    uint64_t v = 0;
+                    memcpy(&v, roData + off, 8);
+                    uint64_t cand = v & ~7ULL;
+                    uint64_t cq = 0;
+                    if (IsKernelPointer(cand) &&
+                        KRead64(cand + kCredUid, &cq) &&
+                        (uint32_t)cq == myeuid &&
+                        (uint32_t)(cq >> 32) == myuid) {
+                        ownCred = cand;
+                        break;
+                    }
+                }
+            }
+            emit([NSString stringWithFormat:
+                @"own proc=%#llx proc_ro=%#llx task=%#llx cred=%#llx (uid/ruid %u/%u)",
+                ownProc, ownProcRo, ownTask, ownCred, myuid, myeuid]);
+            if (IsKernelPointer(ownTask)) {
+                uint8_t taskBuf[0x1000];
+                size_t tlen = KReadObjectPartial(ownTask, taskBuf, sizeof(taskBuf));
+                emit([NSString stringWithFormat:
+                    @"task object @%#llx: read %zu bytes", ownTask, tlen]);
+                struct { int off; int n; uint64_t first; BOOL countOK; } qc[24];
+                int nq = 0;
+                for (int off = 0; off + 0x40 <= (int)tlen && nq < 24; off += 8) {
+                    uint64_t nx = 0, pv = 0;
+                    memcpy(&nx, taskBuf + off, 8);
+                    memcpy(&pv, taskBuf + off + 8, 8);
+                    if (!IsKernelPointer(nx) || !IsKernelPointer(pv)) continue;
+                    uint64_t head = ownTask + (uint64_t)off;
+                    if (nx == head || pv == head) continue;
+                    uint64_t chk = 0;
+                    if (!KRead64(nx + 8, &chk) || chk != head) continue;
+                    if (!KRead64(pv, &chk) || chk != head) continue;
+                    uint64_t first = 0;
+                    int n = KQueueCount(head, &first);
+                    if (n <= 0) continue;
+                    BOOL ok = NO;
+                    uint32_t tc = 0;
+                    if (KRead32(head + 0x28, &tc) && (int)tc == n) {
+                        uint32_t ac = 0;
+                        ok = KRead32(head + 0x2c, &ac) &&
+                             ac > 0 && ac <= (uint32_t)n;
+                    }
+                    qc[nq].off = off;
+                    qc[nq].n = n;
+                    qc[nq].first = first;
+                    qc[nq].countOK = ok;
+                    nq++;
+                }
+                int pick = -1;
+                for (int i = 0; i < nq; i++) {
+                    if (qc[i].countOK) { pick = i; break; }
+                }
+                if (pick < 0 && nq > 0) pick = 0;
+                for (int i = 0; i < nq; i++) {
+                    emit([NSString stringWithFormat:
+                        @"  queue task+%#x: %d nodes%@%@",
+                        qc[i].off, qc[i].n,
+                        qc[i].countOK ? @" (thread_count matches)" : @"",
+                        i == pick ? @"  <-- used" : @""]);
+                }
+                if (pick >= 0) {
+                    uint64_t node = qc[pick].first;
+                    uint64_t head = ownTask + (uint64_t)qc[pick].off;
+                    for (int ti = 0; ti < qc[pick].n && ti < 8; ti++) {
+                        uint64_t back = 0;
+                        BOOL haveBack = NO;
+                        for (uint64_t d = 0; d <= 0x48; d += 8) {
+                            uint64_t v = 0;
+                            if (KRead64(node + d, &v) && v == ownTask) {
+                                back = d;
+                                haveBack = YES;
+                                break;
+                            }
+                        }
+                        NSString *tro = @"tro=not found";
+                        for (int64_t d = -0x40; d <= 0x80; d += 8) {
+                            uint64_t p = 0;
+                            if (!KRead64(node + (uint64_t)d, &p) ||
+                                !IsKernelPointer(p)) continue;
+                            if (p == ownTask || p == ownProc) continue;
+                            uint8_t pbuf[0x48];
+                            if (!KReadSpan(p, pbuf, sizeof(pbuf))) continue;
+                            int offProc = -1, offTask = -1;
+                            for (int k = 0; k + 8 <= 0x48; k += 8) {
+                                uint64_t v = 0;
+                                memcpy(&v, pbuf + k, 8);
+                                if (v == ownProc && offProc < 0) offProc = k;
+                                if (v == ownTask && offTask < 0) offTask = k;
+                            }
+                            if (offProc >= 0 || offTask >= 0) {
+                                tro = [NSString stringWithFormat:
+                                    @"tro=%#llx(proc@+%#x task@+%#x)",
+                                    p, offProc, offTask];
+                                break;
+                            }
+                        }
+                        if (haveBack) {
+                            emit([NSString stringWithFormat:
+                                @"  thread[%d] chain=%#llx t_task@node+%#llx %@",
+                                ti, node, back, tro]);
+                        } else {
+                            emit([NSString stringWithFormat:
+                                @"  thread[%d] chain=%#llx t_task=not in node..+0x48 %@",
+                                ti, node, tro]);
+                        }
+                        uint64_t nx = 0;
+                        if (!KRead64(node, &nx) || nx == head) break;
+                        node = nx;
+                    }
+                    if (qc[pick].n > 8) {
+                        emit([NSString stringWithFormat:
+                            @"  (+%d more threads not printed)", qc[pick].n - 8]);
+                    }
+                } else {
+                    emit(@"  no valid queue head found in the task object");
+                }
+            } else {
+                emit(@"own task pointer invalid");
+            }
+        } else {
+            emit(@"own proc not in allproc window; task/threads skipped");
+        }
+
+        // 5) zone map: locate the 24 GiB {min,max} range in rw kernel data
+        emit(@"zone map:");
+        if (!bulk) {
+            emit(@"  skipped: needs the acknowledged bulk read session");
+        } else {
+            const uint64_t kZoneMapSize = 0x600000000ULL; // 24 GiB
+            struct { const char *name; uint64_t va; uint64_t size; } zsegs[] = {
+                {"__DATA",      0xfffffff00ace4000ULL, 0xd4000},
+                {"__KLDDATA",   0xfffffff00acdc000ULL, 0x8000},
+                {"__BOOTDATA",  0xfffffff00adb8000ULL, 0x44000},
+            };
+            int matches = 0;
+            for (size_t si = 0; si < sizeof(zsegs) / sizeof(zsegs[0]); si++) {
+                uint64_t rva = zsegs[si].va - kStaticKernelBase + info.kernelBase;
+                size_t sz = (size_t)zsegs[si].size;
+                uint8_t *buf = malloc(sz);
+                if (!buf) continue;
+                if (KReadSpan(rva, buf, sz)) {
+                    for (size_t o = 0; o + 16 <= sz; o += 8) {
+                        uint64_t a = 0, b = 0;
+                        memcpy(&a, buf + o, 8);
+                        memcpy(&b, buf + o + 8, 8);
+                        if (!IsKernelPointer(a) || !IsKernelPointer(b)) continue;
+                        if (b <= a || (b - a) != kZoneMapSize) continue;
+                        if ((a & 0x3fffULL) || (b & 0x3fffULL)) continue;
+                        if (a >= 0xfffffff000000000ULL) continue;
+                        matches++;
+                        emit([NSString stringWithFormat:
+                            @"  candidate @%#llx (%s+%#zx): %#llx-%#llx (24 GiB) task=%@ cred=%@ proc=%@",
+                            rva + (uint64_t)o, zsegs[si].name, o, a, b,
+                            (ownTask >= a && ownTask < b) ? @"IN" : @"out",
+                            (ownCred >= a && ownCred < b) ? @"IN" : @"out",
+                            (ownProc >= a && ownProc < b) ? @"IN" : @"out"]);
+                    }
+                } else {
+                    emit([NSString stringWithFormat:@"  %s read FAILED", zsegs[si].name]);
+                }
+                free(buf);
+            }
+            if (!matches) {
+                emit(@"  no 24 GiB {min,max} pair found in scanned data segments");
+            }
+        }
+
+        // 6) kexts: fileset entries of the bundled kernelcache, verified live
+        emit(@"kexts (bundled kernelcache fileset entries; header verified live):");
+        NSString *kcpath = BundledKernelcachePath();
+        if (!kcpath) {
+            emit(@"  bundled kernelcache not found in app resources");
+        } else {
+            NSMutableArray *rows = [NSMutableArray array];
+            uint64_t kentry = 0;
+            int kc = kslide_enumerate_kexts(kcpath.UTF8String,
+                                             (__bridge void *)rows,
+                                             CollectKextEntry, &kentry);
+            if (kc <= 0) {
+                emit([NSString stringWithFormat:@"  fileset enumeration failed (%d)", kc]);
+            } else {
+                int live = 0, nkext = 0;
+                for (NSArray *r in rows) {
+                    if (r.count < 4) continue;
+                    NSString *name = r[0];
+                    uint64_t vmaddr = [r[1] unsignedLongLongValue];
+                    uint64_t fileoff = [r[2] unsignedLongLongValue];
+                    NSString *uuid = r[3];
+                    BOOL isKernel = [name isEqualToString:@"com.apple.kernel"];
+                    uint64_t hdr = (kentry && vmaddr >= kentry)
+                        ? info.kernelBase + (vmaddr - kentry) : 0;
+                    BOOL mapped = NO;
+                    uint32_t ft = 0;
+                    if (hdr) {
+                        uint8_t m[16];
+                        if (KReadAt(hdr, m, sizeof(m))) {
+                            uint32_t magic = 0;
+                            memcpy(&magic, m, 4);
+                            memcpy(&ft, m + 12, 4);
+                            mapped = (magic == 0xfeedfacfU);
+                        }
+                    }
+                    if (mapped) live++;
+                    if (!isKernel) nkext++;
+                    emit([NSString stringWithFormat:
+                        @"  %@ %@ hdr=%#llx fileoff=%#llx uuid=%@ live=%@%@",
+                        isKernel ? @"kernel" : @"kext  ", name, hdr, fileoff, uuid,
+                        mapped ? @"ok" : @"FAIL",
+                        (!isKernel && mapped && ft != 0xb)
+                            ? [NSString stringWithFormat:@" (filetype=%u)", ft]
+                            : @""]);
+                }
+                emit([NSString stringWithFormat:
+                    @"  %d fileset entries (%d kexts); %d headers verified live",
+                    (int)rows.count, nkext, live]);
+            }
+        }
+
+        // 7) live code checks at known entry points
         uint64_t checks[2] = { kStaticGetpidAddr + slide,
                                kStaticGetuidAddr + slide };
         const char *names[2] = { "getpid", "getuid" };
