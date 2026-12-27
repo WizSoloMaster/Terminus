@@ -46,10 +46,14 @@ uint64_t kread_smrptr(uint64_t va);
 uint64_t kvtophys(uint64_t va);
 
 uint64_t proc_self(void);
+uint64_t rc_kernproc(void);
 uint64_t proc_task(uint64_t proc);
 uint64_t task_self(void);
 uint64_t task_get_ipc_port_object(uint64_t task, mach_port_t port);
 uint64_t task_get_ipc_port_kobject(uint64_t task, mach_port_t port);
+
+void RCLogLine(NSString *line);
+void RCResetLog(void);
 
 void jbinfo_initialize_boot_constants(void);
 void libjailbreak_translation_init(void);

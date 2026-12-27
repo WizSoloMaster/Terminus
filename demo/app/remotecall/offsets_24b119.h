@@ -46,7 +46,10 @@ static const KRWRemoteCallOffsets kKRWRemoteCallOffsets24B119 = {
     .task_map = 0x28,
     .task_threads = 0x50,
     .task_itk_space = 0x310,
-    .task_bsd_info_ro = 0x318,
+    /* live preflight 2026-12-27 10:00: task+0x318 is task_tokens (signed
+     * pointer to task_token_data; task_pid() reads tc_pid at +0x18); the
+     * bsd_info_ro back-pointer was found by scanning at task+0x3c8. */
+    .task_bsd_info_ro = 0x3c8,
     .task_exc_guard = 0x614,
 
     .thread_task_threads = 0x400,

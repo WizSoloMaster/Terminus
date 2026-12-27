@@ -1,6 +1,11 @@
 #import "krw.h"
 #import "kaslr_slide.h"
 #import "preflight.h"
+#import "rc_compat.h"
+
+extern int frankiesl0p_rc_exctest(void);
+extern int frankiesl0p_rc_statetest(void);
+extern int frankiesl0p_rc_insttest(void);
 
 #import <UIKit/UIKit.h>
 #import <sys/sysctl.h>
@@ -259,6 +264,7 @@ static NSString *SystemValue(const char *name)
 @property(nonatomic) UIButton *peekButton;
 @property(nonatomic) UIButton *pocButton;
 @property(nonatomic) UIButton *preflightButton;
+@property(nonatomic) UIButton *rcSelfTestButton;
 @property(nonatomic) UIButton *runButton;
 @property(nonatomic) NSMutableArray<NSString *> *pendingLogs;
 @property(nonatomic) BOOL logFlushPending;
@@ -354,6 +360,16 @@ static NSString *SystemValue(const char *name)
     [self.preflightButton addTarget:self action:@selector(runRemoteCallPreflight)
                    forControlEvents:UIControlEventTouchUpInside];
 
+    self.rcSelfTestButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.rcSelfTestButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.rcSelfTestButton.backgroundColor = [UIColor colorWithRed:0.45 green:0.25 blue:0.10 alpha:1.0];
+    self.rcSelfTestButton.tintColor = UIColor.whiteColor;
+    self.rcSelfTestButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
+                                                                       weight:UIFontWeightSemibold];
+    [self.rcSelfTestButton setTitle:@"REMOTE CALL SELF-TEST (OWN TASK)" forState:UIControlStateNormal];
+    [self.rcSelfTestButton addTarget:self action:@selector(runRemoteCallSelfTest)
+                    forControlEvents:UIControlEventTouchUpInside];
+
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.runButton.backgroundColor = UIColor.whiteColor;
@@ -369,6 +385,7 @@ static NSString *SystemValue(const char *name)
     [self.view addSubview:self.peekButton];
     [self.view addSubview:self.pocButton];
     [self.view addSubview:self.preflightButton];
+    [self.view addSubview:self.rcSelfTestButton];
     [self.view addSubview:self.runButton];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -397,8 +414,13 @@ static NSString *SystemValue(const char *name)
         [self.preflightButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.preflightButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.preflightButton.heightAnchor constraintEqualToConstant:44],
-        [self.preflightButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+        [self.preflightButton.bottomAnchor constraintEqualToAnchor:self.rcSelfTestButton.topAnchor
                                                           constant:-8],
+        [self.rcSelfTestButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.rcSelfTestButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.rcSelfTestButton.heightAnchor constraintEqualToConstant:44],
+        [self.rcSelfTestButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+                                                           constant:-8],
         [self.runButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.runButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.runButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
@@ -534,6 +556,7 @@ static NSString *SystemValue(const char *name)
         self.peekButton.enabled = YES;
         self.pocButton.enabled = YES;
         self.preflightButton.enabled = YES;
+        self.rcSelfTestButton.enabled = YES;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
                          forState:UIControlStateNormal];
     });
@@ -546,6 +569,7 @@ static NSString *SystemValue(const char *name)
         self.peekButton.enabled = enabled;
         self.pocButton.enabled = enabled;
         self.preflightButton.enabled = enabled;
+        self.rcSelfTestButton.enabled = enabled;
     });
 }
 
@@ -580,6 +604,7 @@ static NSString *SystemValue(const char *name)
         self.peekButton.enabled = YES;
         self.pocButton.enabled = YES;
         self.preflightButton.enabled = YES;
+        self.rcSelfTestButton.enabled = YES;
         [self.runButton setTitle:@"RUN TESTS" forState:UIControlStateNormal];
     });
 }
@@ -944,6 +969,82 @@ static NSString *SystemValue(const char *name)
         }
         [self writeReportFile:report name:@"kernel-peek.txt"];
         [self finishExternal:@"KERNEL PEEK" status:KRWStatusOK];
+    });
+}
+
+- (void)runRemoteCallSelfTest
+{
+    if (self.running) return;
+    self.running = YES;
+    [self setAllButtonsEnabled:NO];
+    self.output.text = self.headerText;
+    [self resetLogFile];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *report = [NSMutableArray array];
+        void (^emit)(NSString *) = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        void (^done)(int) = ^(int status) {
+            [self writeReportFile:report name:@"remote-call-selftest.txt"];
+            [self finishExternal:@"REMOTE CALL SELF-TEST" status:status];
+        };
+        krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
+        emit(@"== REMOTE CALL SELF-TEST (OWN TASK) ==");
+        int status = [self ensureReadyWithLogger:logger];
+        if (status != KRWStatusOK) {
+            emit([NSString stringWithFormat:@"init failed: %@",
+                  krw_last_error() ?: @"unknown"]);
+            done(status);
+            return;
+        }
+        KRWInfo info = krw_info();
+        rc_compat_init(info.kernelSlide);
+
+        BOOL bulk = (krw_kread_bulk_session_begin() == KRWStatusOK);
+        emit(bulk ? @"read mode: acknowledged bulk cache"
+                  : @"read mode: sealed single reads (slow)");
+        RCResetLog();
+        RCLogLine(@"== RC SELF-TEST begin ==");
+
+        int r1 = frankiesl0p_rc_exctest();
+        emit([NSString stringWithFormat:@"exctest: %@ (%d)",
+              r1 == 0 ? @"PASS" : @"FAIL", r1]);
+        RCLogLine([NSString stringWithFormat:@"[summary] exctest=%d", r1]);
+
+        int r2 = -999;
+        if (r1 == 0) {
+            r2 = frankiesl0p_rc_statetest();
+            emit([NSString stringWithFormat:@"statetest: %@ (%d)",
+                  r2 == 0 ? @"PASS" : @"FAIL", r2]);
+            RCLogLine([NSString stringWithFormat:@"[summary] statetest=%d", r2]);
+        } else {
+            emit(@"statetest: SKIPPED (exctest failed)");
+        }
+
+        int r3 = -999;
+        if (r1 == 0 && r2 == 0) {
+            r3 = frankiesl0p_rc_insttest();
+            emit([NSString stringWithFormat:@"insttest: %@ (%d)",
+                  r3 == 0 ? @"PASS" : @"FAIL", r3]);
+            RCLogLine([NSString stringWithFormat:@"[summary] insttest=%d", r3]);
+        } else {
+            emit(@"insttest: SKIPPED (earlier stage failed)");
+        }
+
+        if (bulk) {
+            int closeStatus = krw_kread_bulk_session_end();
+            emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
+                                            : @"bulk read session: close FAILED");
+        }
+        BOOL ok = (r1 == 0 && r2 == 0 && r3 == 0);
+        RCLogLine([NSString stringWithFormat:@"[summary] overall=%d",
+                   ok ? 0 : -1]);
+        emit(ok ? @"self-test PASS"
+                : @"self-test FAILED (staged: later stages skipped after a failure)");
+        done(ok ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }
 
