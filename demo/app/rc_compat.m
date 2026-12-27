@@ -162,7 +162,12 @@ uint64_t rc_kernproc(void)
     uint64_t raw = 0;
     uint64_t slot = RC_KERNPROC_SLOT_24B119 +
         gSystemInfo.kernelConstant.slide;
-    if (!RCReadChecked64(slot, &raw)) return 0;
+    RCLogLine([NSString stringWithFormat:@"[rc] proc_self: kernproc slot=%#llx", slot]);
+    if (!RCReadChecked64(slot, &raw)) {
+        RCLogLine(@"[rc] proc_self: kernproc slot read FAILED");
+        return 0;
+    }
+    RCLogLine([NSString stringWithFormat:@"[rc] proc_self: kernproc raw=%#llx", raw]);
     uint64_t p = RCCanon(raw);
     return RCKernelPtr(p) ? p : 0;
 #else
@@ -182,24 +187,52 @@ uint64_t proc_self(void)
     // garbage bytes on a transient KRW failure and dereferencing that pointer
     // took the kernel down inside this walk.
     uint64_t kp = rc_kernproc();
-    if (!kp) return 0;
+    if (!kp) {
+        RCLogLine(@"[rc] proc_self: kernproc=0");
+        return 0;
+    }
+    RCLogLine([NSString stringWithFormat:@"[rc] proc_self: kernproc=%#llx", kp]);
     uint32_t kpPid = 0;
-    if (!RCReadChecked32(kp + 0x60, &kpPid) || kpPid != 0) return 0;
+    BOOL kpPidOk = RCReadChecked32(kp + 0x60, &kpPid);
+    RCLogLine([NSString stringWithFormat:@"[rc] proc_self: kernproc pid ok=%d pid=%u", kpPidOk, kpPid]);
+    if (!kpPidOk || kpPid != 0) return 0;
     uint64_t cur119 = kp;
     for (int i = 0; i < 4096; i++) {
         uint64_t prevRaw = 0, nextRaw = 0;
-        if (!RCReadChecked64(cur119 + 8, &prevRaw)) return 0;
+        if (!RCReadChecked64(cur119 + 8, &prevRaw)) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: step %d le_prev read FAILED", i]);
+            return 0;
+        }
         uint64_t prev = RCCanon(prevRaw);
-        if (!RCKernelPtr(prev)) return 0;
-        if (!RCReadChecked64(prev, &nextRaw)) return 0;
-        if (RCCanon(nextRaw) != cur119) return 0;
+        if (!RCKernelPtr(prev)) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: step %d invalid prev=%#llx", i, prev]);
+            return 0;
+        }
+        if (!RCReadChecked64(prev, &nextRaw)) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: step %d prev.le_next read FAILED prev=%#llx", i, prev]);
+            return 0;
+        }
+        if (RCCanon(nextRaw) != cur119) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: step %d le_next mismatch next=%#llx cur=%#llx", i, RCCanon(nextRaw), cur119]);
+            return 0;
+        }
         uint32_t pid = 0;
-        if (!RCReadChecked32(prev + 0x60, &pid)) return 0;
+        if (!RCReadChecked32(prev + 0x60, &pid)) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: step %d pid read FAILED prev=%#llx", i, prev]);
+            return 0;
+        }
+        if ((i & 31) == 0) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: step %d prev=%#llx pid=%u", i, prev, pid]);
+        }
         if (pid == want) {
             cached = prev;
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: found self=%#llx at step %d", prev, i]);
             return cached;
         }
-        if (pid == 0 || pid > 200000) return 0;
+        if (pid == 0 || pid > 200000) {
+            RCLogLine([NSString stringWithFormat:@"[rc] proc_self: chain end step %d pid=%u", i, pid]);
+            return 0;
+        }
         cur119 = prev;
     }
     return 0;
