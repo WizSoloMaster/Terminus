@@ -2123,9 +2123,54 @@ int frankiesl0p_rc_roottest(void)
 // ---------------------------------------------------------------------------
 // RC RECON: strictly read-only survey of root-daemon candidate threads.
 // No install, no guard, no jop change, no kernel writes of any kind.
-// The rc13 ROOTTEST panic showed that a guard must not be armed on a
-// daemon thread whose state/CPU we have not inspected first.
 // ---------------------------------------------------------------------------
+static void rc_recon_task(const char *label, uint64_t proc)
+{
+    uint32_t pid = rc32_safe(proc + 0x60);
+    uint64_t task = proc_task(proc);
+    uint64_t threads[32];
+    int nt = rc_task_threads2(task, threads, 32);
+    uint64_t guard = (uint32_t)(rc64_safe(task + RC_TASK_EXC_GUARD - 4) >> 32);
+    NSLog(@"[rc] recon: %-14s proc=%#llx pid=%u task=%#llx threads=%d exc_guard=%#llx",
+          label, proc, pid, task, nt, guard);
+    static const unsigned cpuOffs[] = {0x1a0, 0x1a8, 0x1b0, 0x1c0, 0x1c8, 0x1d0};
+    int onCpu = 0;
+    for (int i = 0; i < nt; i++) {
+        uint64_t t = threads[i];
+        uint64_t tro = rc_tro_of(t);
+        uint32_t ctid = rc32_safe(t + RC_THREAD_CTID);
+        uint64_t cpuRaw = rc64_safe(t + RC_CPU_DATA_P);
+        uint64_t cpuPtr = rc_kptr_ok(cpuRaw) ? cpuRaw : rc_unpac_ptr(cpuRaw);
+        uint64_t active = rc_kptr_ok(cpuPtr) ? rc64_safe(cpuPtr + RC_CPU_ACTIVE_THREAD) : 0;
+        BOOL oncpu = (active == t);
+        unsigned cpuOff = RC_CPU_DATA_P;
+        if (!oncpu) {
+            for (unsigned k = 0; k < sizeof(cpuOffs) / sizeof(cpuOffs[0]); k++) {
+                uint64_t q = rc64_safe(t + cpuOffs[k]);
+                if (!q) continue;
+                uint64_t c = rc_kptr_ok(q) ? q : rc_unpac_ptr(q);
+                if (rc_kptr_ok(c) && rc64_safe(c + RC_CPU_ACTIVE_THREAD) == t) {
+                    oncpu = YES;
+                    cpuOff = cpuOffs[k];
+                    break;
+                }
+            }
+        }
+        if (oncpu) onCpu++;
+        uint32_t ast = rc32_safe(t + RC_THREAD_AST);
+        uint32_t mflags = rc32_safe(t + RC_THREAD_MACHINE_FLAGS);
+        uint32_t opt = rc32_safe(t + RC_THREAD_OPTIONS);
+        uint64_t savedRaw = rc64_safe(t + RC_THREAD_SAVED_STATE);
+        uint64_t saved = rc_unpac_ptr(savedRaw);
+        uint64_t spc = rc_kptr_ok(saved) ? rc64_safe(saved + RC_STATE_PC) : 0;
+        uint64_t ssp = rc_kptr_ok(saved) ? rc64_safe(saved + RC_STATE_SP) : 0;
+        NSLog(@"[rc] recon:   th[%2d] ptr=%#llx tro=%#llx ctid=%u oncpu=%d@%#x "
+              "ast=%#x mflags=%#x opt=%#x saved=%#llx spc=%#llx ssp=%#llx",
+              i, t, tro, ctid, oncpu, cpuOff, ast, mflags, opt, saved, spc, ssp);
+    }
+    NSLog(@"[rc] recon: %-14s oncpu_threads=%d", label, onCpu);
+}
+
 int frankiesl0p_rc_recon(void)
 {
     NSLog(@"[rc] recon start (read-only)");
@@ -2138,44 +2183,14 @@ int frankiesl0p_rc_recon(void)
                                   "watchdogd"};
     for (size_t c = 0; c < sizeof(cands) / sizeof(cands[0]); c++) {
         uint64_t proc = rc_proc_by_name(cands[c]);
-        uint32_t pid = proc ? rc32_safe(proc + 0x60) : 0;
-        if (!proc || !pid) {
+        if (!proc || !rc32_safe(proc + 0x60)) {
             NSLog(@"[rc] recon: %-14s not found", cands[c]);
             continue;
         }
-        uint64_t task = proc_task(proc);
-        uint64_t threads[32];
-        int nt = rc_task_threads2(task, threads, 32);
-        uint64_t guard = (uint32_t)(rc64_safe(task + RC_TASK_EXC_GUARD - 4) >> 32);
-        NSLog(@"[rc] recon: %-14s proc=%#llx pid=%u task=%#llx threads=%d exc_guard=%#llx",
-              cands[c], proc, pid, task, nt, guard);
-        int onCpu = 0;
-        for (int i = 0; i < nt; i++) {
-            uint64_t t = threads[i];
-            uint64_t tro = rc_tro_of(t);
-            uint32_t ctid = rc32_safe(t + RC_THREAD_CTID);
-            uint64_t cpuRaw = rc64_safe(t + RC_CPU_DATA_P);
-            BOOL cpuOk = rc_kptr_ok(cpuRaw);
-            uint64_t active = cpuOk ? rc64_safe(cpuRaw + RC_CPU_ACTIVE_THREAD) : 0;
-            BOOL oncpu = (cpuOk && active == t);
-            if (oncpu) onCpu++;
-            uint32_t ast = rc32_safe(t + RC_THREAD_AST);
-            uint32_t mflags = rc32_safe(t + RC_THREAD_MACHINE_FLAGS);
-            uint32_t opt = rc32_safe(t + RC_THREAD_OPTIONS);
-            uint64_t saved = rc64_safe(t + RC_THREAD_SAVED_STATE);
-            uint64_t spc = 0, ssp = 0;
-            if (rc_kptr_ok(saved)) {
-                spc = rc64_safe(saved + RC_STATE_PC);
-                ssp = rc64_safe(saved + RC_STATE_SP);
-            }
-            NSLog(@"[rc] recon:   th[%2d] ptr=%#llx tro=%#llx ctid=%u oncpu=%d "
-                  "cpu=%#llx active=%#llx ast=%#x mflags=%#x opt=%#x "
-                  "saved=%#llx spc=%#llx ssp=%#llx",
-                  i, t, tro, ctid, oncpu, cpuRaw, active, ast, mflags, opt,
-                  saved, spc, ssp);
-        }
-        NSLog(@"[rc] recon: %-14s oncpu_threads=%d", cands[c], onCpu);
+        rc_recon_task(cands[c], proc);
     }
+    uint64_t self = proc_self();
+    if (self) rc_recon_task("@self", self);
     NSLog(@"[rc] recon done (no writes performed)");
     return 0;
 }
