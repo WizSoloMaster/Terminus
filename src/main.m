@@ -8,6 +8,7 @@ extern int frankiesl0p_rc_statetest(void);
 extern int frankiesl0p_rc_insttest(void);
 extern int frankiesl0p_rc_sbtest(void);
 extern int frankiesl0p_rc_roottest(void);
+extern int frankiesl0p_rc_recon(void);
 extern int rc_run(void (^progress)(NSInteger stage));
 
 #import <UIKit/UIKit.h>
@@ -409,12 +410,12 @@ static NSString *SystemValue(const char *name)
 
     self.rcRootButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.rcRootButton.translatesAutoresizingMaskIntoConstraints = NO;
-    self.rcRootButton.backgroundColor = [UIColor colorWithRed:0.45 green:0.12 blue:0.12 alpha:1.0];
+    self.rcRootButton.backgroundColor = [UIColor colorWithRed:0.10 green:0.28 blue:0.18 alpha:1.0];
     self.rcRootButton.tintColor = UIColor.whiteColor;
     self.rcRootButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
                                                                     weight:UIFontWeightSemibold];
-    [self.rcRootButton setTitle:@"RC ROOTTEST (ROOT DAEMON)" forState:UIControlStateNormal];
-    [self.rcRootButton addTarget:self action:@selector(runRemoteCallRootTest)
+    [self.rcRootButton setTitle:@"RC RECON (READ ONLY)" forState:UIControlStateNormal];
+    [self.rcRootButton addTarget:self action:@selector(runRemoteCallRecon)
                 forControlEvents:UIControlEventTouchUpInside];
 
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -1213,7 +1214,7 @@ static NSString *SystemValue(const char *name)
     });
 }
 
-- (void)runRemoteCallRootTest
+- (void)runRemoteCallRecon
 {
     if (self.running) return;
     self.running = YES;
@@ -1229,11 +1230,11 @@ static NSString *SystemValue(const char *name)
             [self appendUIOnly:line];
         };
         void (^done)(int) = ^(int status) {
-            [self writeReportFile:report name:@"remote-call-roottest.txt"];
-            [self finishExternal:@"RC ROOTTEST" status:status];
+            [self writeReportFile:report name:@"remote-call-recon.txt"];
+            [self finishExternal:@"RC RECON" status:status];
         };
         krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
-        emit(@"== RC ROOTTEST (ROOT DAEMON) ==");
+        emit(@"== RC RECON (READ ONLY) ==");
         int status = [self ensureReadyWithLogger:logger];
         if (status != KRWStatusOK) {
             emit([NSString stringWithFormat:@"init failed: %@",
@@ -1248,18 +1249,18 @@ static NSString *SystemValue(const char *name)
         emit(bulk ? @"read mode: acknowledged bulk cache"
                   : @"read mode: sealed single reads (slow)");
         RCResetLog();
-        RCLogLine(@"== RC ROOTTEST begin ==");
-        RCLogLine(@"[main] calling roottest");
-        int r = frankiesl0p_rc_roottest();
-        emit([NSString stringWithFormat:@"roottest: %@ (%d)",
-              r == 0 ? @"PASS" : @"FAIL", r]);
-        RCLogLine([NSString stringWithFormat:@"[summary] roottest=%d", r]);
+        RCLogLine(@"== RC RECON begin (read-only) ==");
+        RCLogLine(@"[main] calling recon (read-only)");
+        int r = frankiesl0p_rc_recon();
+        emit([NSString stringWithFormat:@"recon: %@ (%d)",
+              r == 0 ? @"DONE" : @"FAIL", r]);
+        RCLogLine([NSString stringWithFormat:@"[summary] recon=%d", r]);
         if (bulk) {
             int closeStatus = krw_kread_bulk_session_end();
             emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
                                             : @"bulk read session: close FAILED");
         }
-        emit(r == 0 ? @"roottest PASS" : @"roottest FAILED");
+        emit(r == 0 ? @"recon DONE" : @"recon FAILED");
         done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }

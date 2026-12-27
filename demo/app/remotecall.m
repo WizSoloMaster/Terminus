@@ -2029,11 +2029,12 @@ static void rc_remote_string(rc_session *s, uint64_t memsetFn, uint64_t buf,
 
 static void rc_roottest_restore_actions(uint64_t tro, uint64_t origActions)
 {
+    // thread_ro lives in the read-only RO zone: a krw write to tro+0x30
+    // takes an EL1 permission fault and panics the kernel.  Never write
+    // here; the slot is only ever changed by the kernel itself.
     uint64_t now = rc64_safe(tro + RC_TRO_EXC_ACTIONS);
-    if (now == origActions) return;
-    int w = krw_kwritebuf(tro + RC_TRO_EXC_ACTIONS, &origActions, 8);
-    NSLog(@"[rc] roottest: exc_actions restore w=%d want=%#llx now=%#llx",
-          w, origActions, rc64_safe(tro + RC_TRO_EXC_ACTIONS));
+    NSLog(@"[rc] roottest: exc_actions now=%#llx (was %#llx) — not writing (RO zone)",
+          now, origActions);
 }
 
 int frankiesl0p_rc_roottest(void)
@@ -2119,6 +2120,66 @@ int frankiesl0p_rc_roottest(void)
 
 // Test whether the kernel accepts raw (unsigned) user PC/LR in an exception
 // reply and signs them itself, which would remove the need for the oracle.
+// ---------------------------------------------------------------------------
+// RC RECON: strictly read-only survey of root-daemon candidate threads.
+// No install, no guard, no jop change, no kernel writes of any kind.
+// The rc13 ROOTTEST panic showed that a guard must not be armed on a
+// daemon thread whose state/CPU we have not inspected first.
+// ---------------------------------------------------------------------------
+int frankiesl0p_rc_recon(void)
+{
+    NSLog(@"[rc] recon start (read-only)");
+    jbinfo_initialize_boot_constants();
+    libjailbreak_translation_init();
+
+    static const char *cands[] = {"logd", "syslogd", "configd", "powerd",
+                                  "notifyd", "lockdownd", "fseventsd",
+                                  "runningboardd", "backboardd", "launchd",
+                                  "watchdogd"};
+    for (size_t c = 0; c < sizeof(cands) / sizeof(cands[0]); c++) {
+        uint64_t proc = rc_proc_by_name(cands[c]);
+        uint32_t pid = proc ? rc32_safe(proc + 0x60) : 0;
+        if (!proc || !pid) {
+            NSLog(@"[rc] recon: %-14s not found", cands[c]);
+            continue;
+        }
+        uint64_t task = proc_task(proc);
+        uint64_t threads[32];
+        int nt = rc_task_threads2(task, threads, 32);
+        uint64_t guard = (uint32_t)(rc64_safe(task + RC_TASK_EXC_GUARD - 4) >> 32);
+        NSLog(@"[rc] recon: %-14s proc=%#llx pid=%u task=%#llx threads=%d exc_guard=%#llx",
+              cands[c], proc, pid, task, nt, guard);
+        int onCpu = 0;
+        for (int i = 0; i < nt; i++) {
+            uint64_t t = threads[i];
+            uint64_t tro = rc_tro_of(t);
+            uint32_t ctid = rc32_safe(t + RC_THREAD_CTID);
+            uint64_t cpuRaw = rc64_safe(t + RC_CPU_DATA_P);
+            BOOL cpuOk = rc_kptr_ok(cpuRaw);
+            uint64_t active = cpuOk ? rc64_safe(cpuRaw + RC_CPU_ACTIVE_THREAD) : 0;
+            BOOL oncpu = (cpuOk && active == t);
+            if (oncpu) onCpu++;
+            uint32_t ast = rc32_safe(t + RC_THREAD_AST);
+            uint32_t mflags = rc32_safe(t + RC_THREAD_MACHINE_FLAGS);
+            uint32_t opt = rc32_safe(t + RC_THREAD_OPTIONS);
+            uint64_t saved = rc64_safe(t + RC_THREAD_SAVED_STATE);
+            uint64_t spc = 0, ssp = 0;
+            if (rc_kptr_ok(saved)) {
+                spc = rc64_safe(saved + RC_STATE_PC);
+                ssp = rc64_safe(saved + RC_STATE_SP);
+            }
+            NSLog(@"[rc] recon:   th[%2d] ptr=%#llx tro=%#llx ctid=%u oncpu=%d "
+                  "cpu=%#llx active=%#llx ast=%#x mflags=%#x opt=%#x "
+                  "saved=%#llx spc=%#llx ssp=%#llx",
+                  i, t, tro, ctid, oncpu, cpuRaw, active, ast, mflags, opt,
+                  saved, spc, ssp);
+        }
+        NSLog(@"[rc] recon: %-14s oncpu_threads=%d", cands[c], onCpu);
+    }
+    NSLog(@"[rc] recon done (no writes performed)");
+    return 0;
+}
+
 int frankiesl0p_rc_signargtest(void)
 {
     NSLog(@"[rc] signargtest start");
