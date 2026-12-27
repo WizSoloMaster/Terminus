@@ -7,6 +7,7 @@ extern int frankiesl0p_rc_exctest(void);
 extern int frankiesl0p_rc_statetest(void);
 extern int frankiesl0p_rc_insttest(void);
 extern int frankiesl0p_rc_sbtest(void);
+extern int frankiesl0p_rc_roottest(void);
 extern int rc_run(void (^progress)(NSInteger stage));
 
 #import <UIKit/UIKit.h>
@@ -270,6 +271,7 @@ static NSString *SystemValue(const char *name)
 @property(nonatomic) UIButton *rcInstButton;
 @property(nonatomic) UIButton *rcSbButton;
 @property(nonatomic) UIButton *rcDemoButton;
+@property(nonatomic) UIButton *rcRootButton;
 @property(nonatomic) UIButton *runButton;
 @property(nonatomic) NSMutableArray<NSString *> *pendingLogs;
 @property(nonatomic) BOOL logFlushPending;
@@ -405,6 +407,16 @@ static NSString *SystemValue(const char *name)
     [self.rcDemoButton addTarget:self action:@selector(runRemoteCallDemo)
                 forControlEvents:UIControlEventTouchUpInside];
 
+    self.rcRootButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.rcRootButton.translatesAutoresizingMaskIntoConstraints = NO;
+    self.rcRootButton.backgroundColor = [UIColor colorWithRed:0.45 green:0.12 blue:0.12 alpha:1.0];
+    self.rcRootButton.tintColor = UIColor.whiteColor;
+    self.rcRootButton.titleLabel.font = [UIFont monospacedSystemFontOfSize:14
+                                                                    weight:UIFontWeightSemibold];
+    [self.rcRootButton setTitle:@"RC ROOTTEST (ROOT DAEMON)" forState:UIControlStateNormal];
+    [self.rcRootButton addTarget:self action:@selector(runRemoteCallRootTest)
+                forControlEvents:UIControlEventTouchUpInside];
+
     self.runButton = [UIButton buttonWithType:UIButtonTypeSystem];
     self.runButton.translatesAutoresizingMaskIntoConstraints = NO;
     self.runButton.backgroundColor = UIColor.whiteColor;
@@ -424,6 +436,7 @@ static NSString *SystemValue(const char *name)
     [self.view addSubview:self.rcInstButton];
     [self.view addSubview:self.rcSbButton];
     [self.view addSubview:self.rcDemoButton];
+    [self.view addSubview:self.rcRootButton];
     [self.view addSubview:self.runButton];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
@@ -472,8 +485,13 @@ static NSString *SystemValue(const char *name)
         [self.rcDemoButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.rcDemoButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.rcDemoButton.heightAnchor constraintEqualToConstant:44],
-        [self.rcDemoButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
-                                                       constant:-8],
+        [self.rcDemoButton.bottomAnchor constraintEqualToAnchor:self.rcRootButton.topAnchor
+                                                        constant:-8],
+        [self.rcRootButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
+        [self.rcRootButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
+        [self.rcRootButton.heightAnchor constraintEqualToConstant:44],
+        [self.rcRootButton.bottomAnchor constraintEqualToAnchor:self.runButton.topAnchor
+                                                        constant:-8],
         [self.runButton.leadingAnchor constraintEqualToAnchor:self.output.leadingAnchor],
         [self.runButton.trailingAnchor constraintEqualToAnchor:self.output.trailingAnchor],
         [self.runButton.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor
@@ -612,6 +630,7 @@ static NSString *SystemValue(const char *name)
         self.rcInstButton.enabled = YES;
         self.rcSbButton.enabled = YES;
         self.rcDemoButton.enabled = YES;
+        self.rcRootButton.enabled = YES;
         [self.runButton setTitle:status == KRWStatusOK ? @"PASS" : @"TRY AGAIN"
                          forState:UIControlStateNormal];
     });
@@ -628,6 +647,7 @@ static NSString *SystemValue(const char *name)
         self.rcInstButton.enabled = enabled;
         self.rcSbButton.enabled = enabled;
         self.rcDemoButton.enabled = enabled;
+        self.rcRootButton.enabled = enabled;
     });
 }
 
@@ -666,6 +686,7 @@ static NSString *SystemValue(const char *name)
         self.rcInstButton.enabled = YES;
         self.rcSbButton.enabled = YES;
         self.rcDemoButton.enabled = YES;
+        self.rcRootButton.enabled = YES;
         [self.runButton setTitle:@"RUN TESTS" forState:UIControlStateNormal];
     });
 }
@@ -1188,6 +1209,57 @@ static NSString *SystemValue(const char *name)
                                             : @"bulk read session: close FAILED");
         }
         emit(r == 0 ? @"sbtest PASS" : @"sbtest FAILED");
+        done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
+    });
+}
+
+- (void)runRemoteCallRootTest
+{
+    if (self.running) return;
+    self.running = YES;
+    [self setAllButtonsEnabled:NO];
+    self.output.text = self.headerText;
+    [self resetLogFile];
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray<NSString *> *report = [NSMutableArray array];
+        void (^emit)(NSString *) = ^(NSString *line) {
+            [report addObject:line];
+            [self appendDurable:line];
+            [self appendUIOnly:line];
+        };
+        void (^done)(int) = ^(int status) {
+            [self writeReportFile:report name:@"remote-call-roottest.txt"];
+            [self finishExternal:@"RC ROOTTEST" status:status];
+        };
+        krw_log_block_t logger = ^(NSString *line) { [self appendLog:line]; };
+        emit(@"== RC ROOTTEST (ROOT DAEMON) ==");
+        int status = [self ensureReadyWithLogger:logger];
+        if (status != KRWStatusOK) {
+            emit([NSString stringWithFormat:@"init failed: %@",
+                  krw_last_error() ?: @"unknown"]);
+            done(status);
+            return;
+        }
+        KRWInfo info = krw_info();
+        rc_compat_init(info.kernelSlide);
+
+        BOOL bulk = (krw_kread_bulk_session_begin() == KRWStatusOK);
+        emit(bulk ? @"read mode: acknowledged bulk cache"
+                  : @"read mode: sealed single reads (slow)");
+        RCResetLog();
+        RCLogLine(@"== RC ROOTTEST begin ==");
+        RCLogLine(@"[main] calling roottest");
+        int r = frankiesl0p_rc_roottest();
+        emit([NSString stringWithFormat:@"roottest: %@ (%d)",
+              r == 0 ? @"PASS" : @"FAIL", r]);
+        RCLogLine([NSString stringWithFormat:@"[summary] roottest=%d", r]);
+        if (bulk) {
+            int closeStatus = krw_kread_bulk_session_end();
+            emit(closeStatus == KRWStatusOK ? @"bulk read session: closed"
+                                            : @"bulk read session: close FAILED");
+        }
+        emit(r == 0 ? @"roottest PASS" : @"roottest FAILED");
         done(r == 0 ? KRWStatusOK : KRWStatusPrimitiveFailed);
     });
 }
